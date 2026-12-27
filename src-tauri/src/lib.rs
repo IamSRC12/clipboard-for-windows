@@ -216,6 +216,7 @@ pub fn run() {
             commands::paste_clip,
             commands::copy_clip,
             commands::toggle_pin,
+            commands::reorder_pinned,
             commands::update_pin_label,
             commands::set_clip_category,
             commands::delete_clip,

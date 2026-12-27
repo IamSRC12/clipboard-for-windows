@@ -1,6 +1,6 @@
 ================================================================================
 CLIPBOARD FOR WINDOWS - COMPLETE SOURCE EXPORT (CODE.TXT)
-Generated (UTC): 2026-12-27T21:35:06Z
+Generated (UTC): 2026-12-27T21:39:43Z
 Files Exported:  41
 ================================================================================
 
@@ -79,7 +79,7 @@ FILE: package.json (30 lines)
 {
   "name": "clipboard-for-windows",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -272,7 +272,7 @@ $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 Write-Host "Exported $($UniqueFiles.Count) files ($TotalLines lines) to $OutputPath"
 
 --------------------------------------------------------------------------------
-FILE: src/api.ts (122 lines)
+FILE: src/api.ts (126 lines)
 --------------------------------------------------------------------------------
 import { invoke } from "@tauri-apps/api/core";
 import type {
@@ -318,6 +318,10 @@ export async function togglePin(
     id,
     pinLabel: pinLabel ?? null,
   });
+}
+
+export async function reorderPinned(orderedIds: number[]): Promise<void> {
+  return invoke<void>("reorder_pinned", { orderedIds });
 }
 
 export async function updatePinLabel(
@@ -397,7 +401,7 @@ export async function applyCategoryRulesNow(): Promise<number> {
 }
 
 --------------------------------------------------------------------------------
-FILE: src/App.tsx (707 lines)
+FILE: src/App.tsx (737 lines)
 --------------------------------------------------------------------------------
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -415,6 +419,7 @@ import {
   hideWindow,
   openDataFolder,
   pasteClip,
+  reorderPinned,
   resetWindowBounds,
   restoreMsClipboard,
   setClipCategory,
@@ -791,6 +796,32 @@ export default function App() {
     [refreshSnapshot, showToast],
   );
 
+  const handleReorderPinned = useCallback(
+    (orderedIds: number[]) => {
+      const orderMap = new Map(orderedIds.map((id, idx) => [id, idx]));
+      setPinned((prev) =>
+        [...prev].sort(
+          (a, b) =>
+            (orderMap.get(a.id) ?? 999_999) - (orderMap.get(b.id) ?? 999_999),
+        ),
+      );
+      if (queryRef.current.category === "pinned") {
+        setClips((prev) =>
+          [...prev].sort(
+            (a, b) =>
+              (orderMap.get(a.id) ?? 999_999) - (orderMap.get(b.id) ?? 999_999),
+          ),
+        );
+      }
+      if (!isTauriRuntime()) return;
+      void reorderPinned(orderedIds).catch((error) => {
+        showToast(getErrorMessage(error), "error");
+        void refreshSnapshot();
+      });
+    },
+    [refreshSnapshot, showToast],
+  );
+
   const handleSetCategory = useCallback(
     (id: number, categorySlug: string) => {
       if (!isTauriRuntime()) return;
@@ -1004,6 +1035,7 @@ export default function App() {
                 onPaste={handlePaste}
                 onUnpin={handleTogglePin}
                 onEditLabel={handleEditPinLabel}
+                onReorder={handleReorderPinned}
               />
             </div>
           )}
@@ -1015,6 +1047,8 @@ export default function App() {
               nowTick={nowTick}
               imageHoverDelayMs={settings.image_hover_delay_ms}
               onImageHoverPreview={handleImageHoverPreview}
+              allowReorder={selectedCategory === "pinned" && search.trim().length === 0}
+              onReorder={handleReorderPinned}
               activeIndex={activeIndex}
               onSelectIndex={setActiveIndex}
               onPaste={handlePaste}
@@ -1336,9 +1370,9 @@ export function CategoryPills({
 }
 
 --------------------------------------------------------------------------------
-FILE: src/components/ClipList.tsx (91 lines)
+FILE: src/components/ClipList.tsx (192 lines)
 --------------------------------------------------------------------------------
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Clipboard } from "lucide-react";
 import type { CategoryItem, ClipItem } from "../types";
 import { ClipRow } from "./ClipRow";
@@ -1349,6 +1383,8 @@ export interface ClipListProps {
   nowTick: number;
   imageHoverDelayMs?: number;
   onImageHoverPreview?: (item: ClipItem) => void;
+  allowReorder?: boolean;
+  onReorder?: (orderedIds: number[]) => void;
   activeIndex: number;
   onSelectIndex: (index: number) => void;
   onPaste: (id: number) => void;
@@ -1365,6 +1401,8 @@ export function ClipList({
   nowTick,
   imageHoverDelayMs,
   onImageHoverPreview,
+  allowReorder = false,
+  onReorder,
   activeIndex,
   onSelectIndex,
   onPaste,
@@ -1375,6 +1413,75 @@ export function ClipList({
   emptyMessage,
 }: ClipListProps): JSX.Element {
   const listRef = useRef<HTMLDivElement | null>(null);
+  const [draggingId, setDraggingId] = useState<number | null>(null);
+  const [overId, setOverId] = useState<number | null>(null);
+  const dragRef = useRef<{
+    id: number;
+    startX: number;
+    startY: number;
+    moved: boolean;
+    overId: number | null;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  const onReorderRef = useRef(onReorder);
+  onReorderRef.current = onReorder;
+
+  useEffect(() => {
+    if (!allowReorder) return;
+    const handleMove = (e: PointerEvent) => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      if (!drag.moved) {
+        if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < 5) {
+          return;
+        }
+        drag.moved = true;
+        setDraggingId(drag.id);
+      }
+      const el = document.elementFromPoint(e.clientX, e.clientY);
+      const row = el?.closest<HTMLElement>("[data-clip-row-id]");
+      const targetId = row ? Number(row.dataset.clipRowId) : null;
+      if (targetId && Number.isFinite(targetId) && targetId !== drag.overId) {
+        drag.overId = targetId;
+        setOverId(targetId);
+      }
+    };
+
+    const handleUp = () => {
+      const drag = dragRef.current;
+      dragRef.current = null;
+      if (!drag) return;
+      setDraggingId(null);
+      setOverId(null);
+      if (drag.moved) {
+        suppressClickRef.current = true;
+        window.setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 80);
+        if (drag.overId !== null && drag.overId !== drag.id && onReorderRef.current) {
+          const list = itemsRef.current.map((it) => it.id);
+          const fromIdx = list.indexOf(drag.id);
+          const toIdx = list.indexOf(drag.overId);
+          if (fromIdx !== -1 && toIdx !== -1 && fromIdx !== toIdx) {
+            const [moved] = list.splice(fromIdx, 1);
+            list.splice(toIdx, 0, moved);
+            onReorderRef.current(list);
+          }
+        }
+      }
+    };
+
+    window.addEventListener("pointermove", handleMove);
+    window.addEventListener("pointerup", handleUp);
+    window.addEventListener("pointercancel", handleUp);
+    return () => {
+      window.removeEventListener("pointermove", handleMove);
+      window.removeEventListener("pointerup", handleUp);
+      window.removeEventListener("pointercancel", handleUp);
+    };
+  }, [allowReorder]);
 
   useEffect(() => {
     if (activeIndex < 0 || activeIndex >= items.length) return;
@@ -1407,33 +1514,61 @@ export function ClipList({
       aria-label="Clipboard history"
       className="slim-scroll flex flex-col gap-1.5"
     >
-      {items.map((item, index) => (
-        <div key={item.id} data-clip-index={index}>
-          <ClipRow
-            item={item}
-            isActive={index === activeIndex}
-            customCategories={customCategories}
-            nowTick={nowTick}
-            imageHoverDelayMs={imageHoverDelayMs}
-            onImageHoverPreview={onImageHoverPreview}
-            onSelect={() => onSelectIndex(index)}
-            onPaste={() => onPaste(item.id)}
-            onCopy={() => onCopy(item.id)}
-            onTogglePin={() => onTogglePin(item.id)}
-            onSetCategory={(slug) => onSetCategory(item.id, slug)}
-            onDelete={() => onDelete(item.id)}
-          />
-        </div>
-      ))}
+      {items.map((item, index) => {
+        const isDragging = draggingId === item.id;
+        const isOver =
+          overId === item.id && draggingId !== null && draggingId !== item.id;
+        return (
+          <div
+            key={item.id}
+            data-clip-index={index}
+            data-clip-row-id={item.id}
+            className={`relative rounded-[10px] transition-all duration-100 ${
+              isDragging ? "opacity-55 scale-[0.99]" : ""
+            } ${isOver ? "ring-2 ring-[var(--cfw-accent)]" : ""}`}
+            onPointerDown={(e) => {
+              if (!allowReorder || e.button !== 0) return;
+              const target = e.target as HTMLElement | null;
+              if (target?.closest("button, input, [role='menu']")) return;
+              dragRef.current = {
+                id: item.id,
+                startX: e.clientX,
+                startY: e.clientY,
+                moved: false,
+                overId: item.id,
+              };
+            }}
+          >
+            <ClipRow
+              item={item}
+              isActive={index === activeIndex}
+              customCategories={customCategories}
+              nowTick={nowTick}
+              imageHoverDelayMs={imageHoverDelayMs}
+              onImageHoverPreview={onImageHoverPreview}
+              showDragHandle={allowReorder && item.is_pinned}
+              onSelect={() => onSelectIndex(index)}
+              onPaste={() => {
+                if (suppressClickRef.current) return;
+                onPaste(item.id);
+              }}
+              onCopy={() => onCopy(item.id)}
+              onTogglePin={() => onTogglePin(item.id)}
+              onSetCategory={(slug) => onSetCategory(item.id, slug)}
+              onDelete={() => onDelete(item.id)}
+            />
+          </div>
+        );
+      })}
     </div>
   );
 }
 
 --------------------------------------------------------------------------------
-FILE: src/components/ClipRow.tsx (458 lines)
+FILE: src/components/ClipRow.tsx (469 lines)
 --------------------------------------------------------------------------------
 import React, { useEffect, useRef, useState } from "react";
-import { Check, Code2, Copy, FileText, Link2, Pin, Tag, Trash2 } from "lucide-react";
+import { Check, Code2, Copy, FileText, GripVertical, Link2, Pin, Tag, Trash2 } from "lucide-react";
 import type { CategoryItem, ClipItem } from "../types";
 
 export interface ClipRowProps {
@@ -1443,6 +1578,7 @@ export interface ClipRowProps {
   nowTick: number;
   imageHoverDelayMs?: number;
   onImageHoverPreview?: (item: ClipItem) => void;
+  showDragHandle?: boolean;
   onSelect: () => void;
   onPaste: () => void;
   onCopy: () => void;
@@ -1655,6 +1791,7 @@ export const ClipRow: React.FC<ClipRowProps> = ({
   nowTick,
   imageHoverDelayMs = 5000,
   onImageHoverPreview,
+  showDragHandle = false,
   onSelect,
   onPaste,
   onCopy,
@@ -1739,10 +1876,19 @@ export const ClipRow: React.FC<ClipRowProps> = ({
       onMouseLeave={handleMouseLeave}
       onKeyDown={handleRowKeyDown}
       title={item.kind === "image" ? preview : item.content_text}
-      className={`group relative flex items-center gap-2.5 h-[52px] px-2.5 py-1.5 rounded-[10px] border cursor-pointer select-none transition-colors duration-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)] ${
-        isActive ? "clip-row-active" : "clip-row"
-      }`}
+      className={`group relative flex items-center gap-2.5 h-[52px] px-2.5 py-1.5 rounded-[10px] border select-none transition-colors duration-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)] ${
+        showDragHandle ? "cursor-grab active:cursor-grabbing" : "cursor-pointer"
+      } ${isActive ? "clip-row-active" : "clip-row"}`}
     >
+      {showDragHandle && (
+        <span
+          title="Drag up or down to reorder pinned clip"
+          className="flex shrink-0 items-center text-[var(--cfw-text-muted)] opacity-60 group-hover:opacity-100 -ml-1 -mr-1"
+          aria-hidden="true"
+        >
+          <GripVertical size={14} strokeWidth={1.9} />
+        </span>
+      )}
       <AppIconBadge item={item} />
 
       {item.kind === "image" && item.thumb_data_url && (
@@ -1891,7 +2037,7 @@ export const ClipRow: React.FC<ClipRowProps> = ({
 };
 
 --------------------------------------------------------------------------------
-FILE: src/components/PinnedStrip.tsx (327 lines)
+FILE: src/components/PinnedStrip.tsx (419 lines)
 --------------------------------------------------------------------------------
 import React, { useEffect, useRef, useState } from "react";
 import { Pencil, Pin, X } from "lucide-react";
@@ -1902,6 +2048,7 @@ export interface PinnedStripProps {
   onPaste: (id: number) => void;
   onUnpin: (id: number) => void;
   onEditLabel?: (id: number, label: string | null) => void;
+  onReorder?: (orderedIds: number[]) => void;
 }
 
 function collapseWhitespace(value: string): string {
@@ -1995,12 +2142,81 @@ export function PinnedStrip({
   onPaste,
   onUnpin,
   onEditLabel,
+  onReorder,
 }: PinnedStripProps): JSX.Element | null {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const editInputRef = useRef<HTMLInputElement | null>(null);
   const cancelEditRef = useRef(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [draftLabel, setDraftLabel] = useState("");
+  const [draggingId, setDraggingId] = useState<number | null>(null);
+  const [overId, setOverId] = useState<number | null>(null);
+  const dragRef = useRef<{
+    id: number;
+    startX: number;
+    startY: number;
+    moved: boolean;
+    overId: number | null;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  const onReorderRef = useRef(onReorder);
+  onReorderRef.current = onReorder;
+
+  useEffect(() => {
+    const handleMove = (e: PointerEvent) => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      if (!drag.moved) {
+        if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < 6) {
+          return;
+        }
+        drag.moved = true;
+        setDraggingId(drag.id);
+      }
+      const el = document.elementFromPoint(e.clientX, e.clientY);
+      const card = el?.closest<HTMLElement>("[data-pin-card-id]");
+      const targetId = card ? Number(card.dataset.pinCardId) : null;
+      if (targetId && Number.isFinite(targetId) && targetId !== drag.overId) {
+        drag.overId = targetId;
+        setOverId(targetId);
+      }
+    };
+
+    const handleUp = () => {
+      const drag = dragRef.current;
+      dragRef.current = null;
+      if (!drag) return;
+      setDraggingId(null);
+      setOverId(null);
+      if (drag.moved) {
+        suppressClickRef.current = true;
+        window.setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 80);
+        if (drag.overId !== null && drag.overId !== drag.id && onReorderRef.current) {
+          const list = itemsRef.current.map((it) => it.id);
+          const fromIdx = list.indexOf(drag.id);
+          const toIdx = list.indexOf(drag.overId);
+          if (fromIdx !== -1 && toIdx !== -1 && fromIdx !== toIdx) {
+            const [moved] = list.splice(fromIdx, 1);
+            list.splice(toIdx, 0, moved);
+            onReorderRef.current(list);
+          }
+        }
+      }
+    };
+
+    window.addEventListener("pointermove", handleMove);
+    window.addEventListener("pointerup", handleUp);
+    window.addEventListener("pointercancel", handleUp);
+    return () => {
+      window.removeEventListener("pointermove", handleMove);
+      window.removeEventListener("pointerup", handleUp);
+      window.removeEventListener("pointercancel", handleUp);
+    };
+  }, []);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -2076,23 +2292,45 @@ export function PinnedStrip({
     >
       {items.map((item) => {
         const isEditing = editingId === item.id;
+        const isDragging = draggingId === item.id;
+        const isOver = overId === item.id && draggingId !== null && draggingId !== item.id;
         const title = item.pin_label?.trim() || derivePinTitle(item);
         const subtitle = derivePinSubtitle(item);
 
         return (
           <div
             key={item.id}
+            data-pin-card-id={item.id}
             role="button"
             tabIndex={0}
+            onPointerDown={(e) => {
+              if (e.button !== 0 || isEditing || !onReorder) return;
+              const target = e.target as HTMLElement | null;
+              if (target?.closest("button, input")) return;
+              dragRef.current = {
+                id: item.id,
+                startX: e.clientX,
+                startY: e.clientY,
+                moved: false,
+                overId: item.id,
+              };
+            }}
             onClick={() => {
+              if (suppressClickRef.current) return;
               if (!isEditing) onPaste(item.id);
             }}
             onKeyDown={(e) => handleCardKeyDown(e, item.id)}
             title={item.kind === "image" ? subtitle : item.content_text}
-            className="group relative flex flex-col justify-center min-w-[138px] max-w-[170px] h-[52px] shrink-0 px-2.5 py-1.5 rounded-[9px] border text-left cursor-pointer select-none transition-colors duration-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)]"
+            className={`group relative flex flex-col justify-center min-w-[138px] max-w-[170px] h-[52px] shrink-0 px-2.5 py-1.5 rounded-[9px] border text-left select-none transition-all duration-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)] ${
+              isDragging
+                ? "opacity-55 scale-[0.97] cursor-grabbing"
+                : onReorder
+                  ? "cursor-grab active:cursor-grabbing"
+                  : "cursor-pointer"
+            } ${isOver ? "ring-2 ring-[var(--cfw-accent)]" : ""}`}
             style={{
-              background: "var(--cfw-surface)",
-              borderColor: "var(--cfw-border)",
+              background: isOver ? "var(--cfw-surface-active)" : "var(--cfw-surface)",
+              borderColor: isOver ? "var(--cfw-accent)" : "var(--cfw-border)",
             }}
             onMouseEnter={(e) => {
               e.currentTarget.style.background = "var(--cfw-surface-hover)";
@@ -3799,7 +4037,7 @@ FILE: src-tauri/Cargo.toml (44 lines)
 --------------------------------------------------------------------------------
 [package]
 name = "clipboard-for-windows"
-version = "0.3.0"
+version = "0.4.0"
 description = "Clipboard manager for Windows"
 authors = []
 edition = "2021"
@@ -4718,7 +4956,7 @@ fn now_ms() -> u64 {
 }
 
 --------------------------------------------------------------------------------
-FILE: src-tauri/src/commands.rs (745 lines)
+FILE: src-tauri/src/commands.rs (756 lines)
 --------------------------------------------------------------------------------
 //! Tauri IPC command handlers and shared popup window positioning/sizing helpers.
 
@@ -5221,6 +5459,17 @@ pub fn toggle_pin(
     let item = state.storage.toggle_pin(id, pin_label)?;
     emit_clipboard_updated(&app);
     Ok(item)
+}
+
+#[tauri::command]
+pub fn reorder_pinned(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ordered_ids: Vec<i64>,
+) -> Result<(), String> {
+    state.storage.reorder_pinned(&ordered_ids)?;
+    emit_clipboard_updated(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -6227,7 +6476,7 @@ fn reset_key_state() {
 }
 
 --------------------------------------------------------------------------------
-FILE: src-tauri/src/lib.rs (248 lines)
+FILE: src-tauri/src/lib.rs (249 lines)
 --------------------------------------------------------------------------------
 pub mod clipboard_monitor;
 pub mod commands;
@@ -6447,6 +6696,7 @@ pub fn run() {
             commands::paste_clip,
             commands::copy_clip,
             commands::toggle_pin,
+            commands::reorder_pinned,
             commands::update_pin_label,
             commands::set_clip_category,
             commands::delete_clip,
@@ -7770,7 +8020,7 @@ fn keyboard_input(vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
 }
 
 --------------------------------------------------------------------------------
-FILE: src-tauri/src/storage.rs (1330 lines)
+FILE: src-tauri/src/storage.rs (1366 lines)
 --------------------------------------------------------------------------------
 //! SQLite + FTS5 persistent storage layer.
 
@@ -8170,9 +8420,20 @@ impl Storage {
         params_vec.push(Value::Integer(offset));
         let offset_idx = params_vec.len();
 
+        let is_pinned_tab = query
+            .category
+            .as_deref()
+            .map(|c| c.trim().eq_ignore_ascii_case("pinned"))
+            .unwrap_or(false);
+        let order_clause = if is_pinned_tab {
+            "ORDER BY c.pin_order ASC, c.updated_at DESC, c.id DESC"
+        } else {
+            "ORDER BY c.updated_at DESC, c.id DESC"
+        };
+
         let sql = format!(
             "SELECT {CLIP_SELECT_COLS} {from_clause} {where_clause} \
-             ORDER BY c.updated_at DESC, c.id DESC \
+             {order_clause} \
              LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
         );
 
@@ -8210,6 +8471,31 @@ impl Storage {
             items.push(row.map_err(|e| format!("Failed to decode pinned clip row: {e}"))?);
         }
         Ok(items)
+    }
+
+    /// Persists a custom drag-and-drop ordering for pinned clips (`pin_order = 1..=N`).
+    pub fn reorder_pinned(&self, ordered_ids: &[i64]) -> Result<(), String> {
+        let mut conn = self.lock()?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("Failed to start reorder transaction: {e}"))?;
+        let mut next_order: i64 = 1;
+        {
+            let mut stmt = tx
+                .prepare("UPDATE clips SET pin_order = ?1 WHERE id = ?2 AND is_pinned = 1")
+                .map_err(|e| format!("Failed to prepare reorder statement: {e}"))?;
+            for id in ordered_ids {
+                let changed = stmt
+                    .execute(params![next_order, id])
+                    .map_err(|e| format!("Failed to update pin_order for clip {id}: {e}"))?;
+                if changed > 0 {
+                    next_order += 1;
+                }
+            }
+        }
+        tx.commit()
+            .map_err(|e| format!("Failed to commit pin reorder: {e}"))?;
+        Ok(())
     }
 
     pub fn get_clip(&self, id: i64) -> Result<Option<ClipItem>, String> {
@@ -9249,7 +9535,7 @@ FILE: src-tauri/tauri.conf.json (48 lines)
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Clipboard for Windows",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "identifier": "com.clipboard.windows",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -9427,5 +9713,5 @@ export default defineConfig(async () => ({
 }));
 
 ================================================================================
-TOTAL FILES: 41 | TOTAL LINES: 9299
+TOTAL FILES: 41 | TOTAL LINES: 9585
 ================================================================================

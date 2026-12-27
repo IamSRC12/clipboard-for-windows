@@ -1,5 +1,5 @@
 #define MyAppName "Clipboard for Windows"
-#define MyAppVersion "0.3.0"
+#define MyAppVersion "0.4.0"
 #define MyAppPublisher "SRC"
 #define MyAppURL "https://github.com/IamSRC12/clipboard-for-windows"
 #define MyAppExeName "clipboard-for-windows.exe"

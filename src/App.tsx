@@ -14,6 +14,7 @@ import {
   hideWindow,
   openDataFolder,
   pasteClip,
+  reorderPinned,
   resetWindowBounds,
   restoreMsClipboard,
   setClipCategory,
@@ -390,6 +391,32 @@ export default function App() {
     [refreshSnapshot, showToast],
   );
 
+  const handleReorderPinned = useCallback(
+    (orderedIds: number[]) => {
+      const orderMap = new Map(orderedIds.map((id, idx) => [id, idx]));
+      setPinned((prev) =>
+        [...prev].sort(
+          (a, b) =>
+            (orderMap.get(a.id) ?? 999_999) - (orderMap.get(b.id) ?? 999_999),
+        ),
+      );
+      if (queryRef.current.category === "pinned") {
+        setClips((prev) =>
+          [...prev].sort(
+            (a, b) =>
+              (orderMap.get(a.id) ?? 999_999) - (orderMap.get(b.id) ?? 999_999),
+          ),
+        );
+      }
+      if (!isTauriRuntime()) return;
+      void reorderPinned(orderedIds).catch((error) => {
+        showToast(getErrorMessage(error), "error");
+        void refreshSnapshot();
+      });
+    },
+    [refreshSnapshot, showToast],
+  );
+
   const handleSetCategory = useCallback(
     (id: number, categorySlug: string) => {
       if (!isTauriRuntime()) return;
@@ -603,6 +630,7 @@ export default function App() {
                 onPaste={handlePaste}
                 onUnpin={handleTogglePin}
                 onEditLabel={handleEditPinLabel}
+                onReorder={handleReorderPinned}
               />
             </div>
           )}
@@ -614,6 +642,8 @@ export default function App() {
               nowTick={nowTick}
               imageHoverDelayMs={settings.image_hover_delay_ms}
               onImageHoverPreview={handleImageHoverPreview}
+              allowReorder={selectedCategory === "pinned" && search.trim().length === 0}
+              onReorder={handleReorderPinned}
               activeIndex={activeIndex}
               onSelectIndex={setActiveIndex}
               onPaste={handlePaste}

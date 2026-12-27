@@ -396,9 +396,20 @@ impl Storage {
         params_vec.push(Value::Integer(offset));
         let offset_idx = params_vec.len();
 
+        let is_pinned_tab = query
+            .category
+            .as_deref()
+            .map(|c| c.trim().eq_ignore_ascii_case("pinned"))
+            .unwrap_or(false);
+        let order_clause = if is_pinned_tab {
+            "ORDER BY c.pin_order ASC, c.updated_at DESC, c.id DESC"
+        } else {
+            "ORDER BY c.updated_at DESC, c.id DESC"
+        };
+
         let sql = format!(
             "SELECT {CLIP_SELECT_COLS} {from_clause} {where_clause} \
-             ORDER BY c.updated_at DESC, c.id DESC \
+             {order_clause} \
              LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
         );
 
@@ -436,6 +447,31 @@ impl Storage {
             items.push(row.map_err(|e| format!("Failed to decode pinned clip row: {e}"))?);
         }
         Ok(items)
+    }
+
+    /// Persists a custom drag-and-drop ordering for pinned clips (`pin_order = 1..=N`).
+    pub fn reorder_pinned(&self, ordered_ids: &[i64]) -> Result<(), String> {
+        let mut conn = self.lock()?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("Failed to start reorder transaction: {e}"))?;
+        let mut next_order: i64 = 1;
+        {
+            let mut stmt = tx
+                .prepare("UPDATE clips SET pin_order = ?1 WHERE id = ?2 AND is_pinned = 1")
+                .map_err(|e| format!("Failed to prepare reorder statement: {e}"))?;
+            for id in ordered_ids {
+                let changed = stmt
+                    .execute(params![next_order, id])
+                    .map_err(|e| format!("Failed to update pin_order for clip {id}: {e}"))?;
+                if changed > 0 {
+                    next_order += 1;
+                }
+            }
+        }
+        tx.commit()
+            .map_err(|e| format!("Failed to commit pin reorder: {e}"))?;
+        Ok(())
     }
 
     pub fn get_clip(&self, id: i64) -> Result<Option<ClipItem>, String> {

@@ -7,6 +7,7 @@ export interface PinnedStripProps {
   onPaste: (id: number) => void;
   onUnpin: (id: number) => void;
   onEditLabel?: (id: number, label: string | null) => void;
+  onReorder?: (orderedIds: number[]) => void;
 }
 
 function collapseWhitespace(value: string): string {
@@ -100,12 +101,81 @@ export function PinnedStrip({
   onPaste,
   onUnpin,
   onEditLabel,
+  onReorder,
 }: PinnedStripProps): JSX.Element | null {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const editInputRef = useRef<HTMLInputElement | null>(null);
   const cancelEditRef = useRef(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [draftLabel, setDraftLabel] = useState("");
+  const [draggingId, setDraggingId] = useState<number | null>(null);
+  const [overId, setOverId] = useState<number | null>(null);
+  const dragRef = useRef<{
+    id: number;
+    startX: number;
+    startY: number;
+    moved: boolean;
+    overId: number | null;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  const onReorderRef = useRef(onReorder);
+  onReorderRef.current = onReorder;
+
+  useEffect(() => {
+    const handleMove = (e: PointerEvent) => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      if (!drag.moved) {
+        if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < 6) {
+          return;
+        }
+        drag.moved = true;
+        setDraggingId(drag.id);
+      }
+      const el = document.elementFromPoint(e.clientX, e.clientY);
+      const card = el?.closest<HTMLElement>("[data-pin-card-id]");
+      const targetId = card ? Number(card.dataset.pinCardId) : null;
+      if (targetId && Number.isFinite(targetId) && targetId !== drag.overId) {
+        drag.overId = targetId;
+        setOverId(targetId);
+      }
+    };
+
+    const handleUp = () => {
+      const drag = dragRef.current;
+      dragRef.current = null;
+      if (!drag) return;
+      setDraggingId(null);
+      setOverId(null);
+      if (drag.moved) {
+        suppressClickRef.current = true;
+        window.setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 80);
+        if (drag.overId !== null && drag.overId !== drag.id && onReorderRef.current) {
+          const list = itemsRef.current.map((it) => it.id);
+          const fromIdx = list.indexOf(drag.id);
+          const toIdx = list.indexOf(drag.overId);
+          if (fromIdx !== -1 && toIdx !== -1 && fromIdx !== toIdx) {
+            const [moved] = list.splice(fromIdx, 1);
+            list.splice(toIdx, 0, moved);
+            onReorderRef.current(list);
+          }
+        }
+      }
+    };
+
+    window.addEventListener("pointermove", handleMove);
+    window.addEventListener("pointerup", handleUp);
+    window.addEventListener("pointercancel", handleUp);
+    return () => {
+      window.removeEventListener("pointermove", handleMove);
+      window.removeEventListener("pointerup", handleUp);
+      window.removeEventListener("pointercancel", handleUp);
+    };
+  }, []);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -181,23 +251,45 @@ export function PinnedStrip({
     >
       {items.map((item) => {
         const isEditing = editingId === item.id;
+        const isDragging = draggingId === item.id;
+        const isOver = overId === item.id && draggingId !== null && draggingId !== item.id;
         const title = item.pin_label?.trim() || derivePinTitle(item);
         const subtitle = derivePinSubtitle(item);
 
         return (
           <div
             key={item.id}
+            data-pin-card-id={item.id}
             role="button"
             tabIndex={0}
+            onPointerDown={(e) => {
+              if (e.button !== 0 || isEditing || !onReorder) return;
+              const target = e.target as HTMLElement | null;
+              if (target?.closest("button, input")) return;
+              dragRef.current = {
+                id: item.id,
+                startX: e.clientX,
+                startY: e.clientY,
+                moved: false,
+                overId: item.id,
+              };
+            }}
             onClick={() => {
+              if (suppressClickRef.current) return;
               if (!isEditing) onPaste(item.id);
             }}
             onKeyDown={(e) => handleCardKeyDown(e, item.id)}
             title={item.kind === "image" ? subtitle : item.content_text}
-            className="group relative flex flex-col justify-center min-w-[138px] max-w-[170px] h-[52px] shrink-0 px-2.5 py-1.5 rounded-[9px] border text-left cursor-pointer select-none transition-colors duration-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)]"
+            className={`group relative flex flex-col justify-center min-w-[138px] max-w-[170px] h-[52px] shrink-0 px-2.5 py-1.5 rounded-[9px] border text-left select-none transition-all duration-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)] ${
+              isDragging
+                ? "opacity-55 scale-[0.97] cursor-grabbing"
+                : onReorder
+                  ? "cursor-grab active:cursor-grabbing"
+                  : "cursor-pointer"
+            } ${isOver ? "ring-2 ring-[var(--cfw-accent)]" : ""}`}
             style={{
-              background: "var(--cfw-surface)",
-              borderColor: "var(--cfw-border)",
+              background: isOver ? "var(--cfw-surface-active)" : "var(--cfw-surface)",
+              borderColor: isOver ? "var(--cfw-accent)" : "var(--cfw-border)",
             }}
             onMouseEnter={(e) => {
               e.currentTarget.style.background = "var(--cfw-surface-hover)";

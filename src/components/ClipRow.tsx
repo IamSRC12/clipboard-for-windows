@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, Code2, Copy, FileText, Link2, Pin, Tag, Trash2 } from "lucide-react";
+import { Check, Code2, Copy, FileText, GripVertical, Link2, Pin, Tag, Trash2 } from "lucide-react";
 import type { CategoryItem, ClipItem } from "../types";
 
 export interface ClipRowProps {
@@ -9,6 +9,7 @@ export interface ClipRowProps {
   nowTick: number;
   imageHoverDelayMs?: number;
   onImageHoverPreview?: (item: ClipItem) => void;
+  showDragHandle?: boolean;
   onSelect: () => void;
   onPaste: () => void;
   onCopy: () => void;
@@ -221,6 +222,7 @@ export const ClipRow: React.FC<ClipRowProps> = ({
   nowTick,
   imageHoverDelayMs = 5000,
   onImageHoverPreview,
+  showDragHandle = false,
   onSelect,
   onPaste,
   onCopy,
@@ -305,10 +307,19 @@ export const ClipRow: React.FC<ClipRowProps> = ({
       onMouseLeave={handleMouseLeave}
       onKeyDown={handleRowKeyDown}
       title={item.kind === "image" ? preview : item.content_text}
-      className={`group relative flex items-center gap-2.5 h-[52px] px-2.5 py-1.5 rounded-[10px] border cursor-pointer select-none transition-colors duration-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)] ${
-        isActive ? "clip-row-active" : "clip-row"
-      }`}
+      className={`group relative flex items-center gap-2.5 h-[52px] px-2.5 py-1.5 rounded-[10px] border select-none transition-colors duration-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)] ${
+        showDragHandle ? "cursor-grab active:cursor-grabbing" : "cursor-pointer"
+      } ${isActive ? "clip-row-active" : "clip-row"}`}
     >
+      {showDragHandle && (
+        <span
+          title="Drag up or down to reorder pinned clip"
+          className="flex shrink-0 items-center text-[var(--cfw-text-muted)] opacity-60 group-hover:opacity-100 -ml-1 -mr-1"
+          aria-hidden="true"
+        >
+          <GripVertical size={14} strokeWidth={1.9} />
+        </span>
+      )}
       <AppIconBadge item={item} />
 
       {item.kind === "image" && item.thumb_data_url && (

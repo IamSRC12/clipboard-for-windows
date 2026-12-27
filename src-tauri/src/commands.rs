@@ -502,6 +502,17 @@ pub fn toggle_pin(
 }
 
 #[tauri::command]
+pub fn reorder_pinned(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ordered_ids: Vec<i64>,
+) -> Result<(), String> {
+    state.storage.reorder_pinned(&ordered_ids)?;
+    emit_clipboard_updated(&app);
+    Ok(())
+}
+
+#[tauri::command]
 pub fn update_pin_label(
     app: AppHandle,
     state: State<'_, AppState>,

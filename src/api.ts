@@ -44,6 +44,10 @@ export async function togglePin(
   });
 }
 
+export async function reorderPinned(orderedIds: number[]): Promise<void> {
+  return invoke<void>("reorder_pinned", { orderedIds });
+}
+
 export async function updatePinLabel(
   id: number,
   pinLabel: string | null,
