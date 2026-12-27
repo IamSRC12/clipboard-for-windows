@@ -11,6 +11,7 @@ use crate::hotkey_winv;
 use crate::ms_migration;
 
 const MENU_SHOW: &str = "show";
+const MENU_RESET_BOUNDS: &str = "reset_bounds";
 const MENU_TOGGLE_WINV: &str = "toggle_winv";
 const MENU_OPEN_DATA: &str = "open_data";
 const MENU_RESTORE_MS: &str = "restore_ms";
@@ -22,6 +23,13 @@ const LABEL_RESUME_WINV: &str = "Resume Win+V Override";
 /// Builds and registers the system tray icon, context menu, and click handlers.
 pub fn build_tray(app: &App) -> tauri::Result<()> {
     let show_item = MenuItem::with_id(app, MENU_SHOW, "Open Clipboard for Windows", true, None::<&str>)?;
+    let reset_bounds_item = MenuItem::with_id(
+        app,
+        MENU_RESET_BOUNDS,
+        "Reset Window Size & Position",
+        true,
+        None::<&str>,
+    )?;
     let initial_winv_label = if hotkey_winv::is_hook_enabled() {
         LABEL_PAUSE_WINV
     } else {
@@ -44,6 +52,7 @@ pub fn build_tray(app: &App) -> tauri::Result<()> {
         app,
         &[
             &show_item,
+            &reset_bounds_item,
             &toggle_winv_item,
             &separator_top,
             &open_data_item,
@@ -63,6 +72,9 @@ pub fn build_tray(app: &App) -> tauri::Result<()> {
             MENU_SHOW => {
                 commands::position_and_show_near_cursor(app);
             }
+            MENU_RESET_BOUNDS => {
+                commands::reset_window_bounds_internal(app);
+            }
             MENU_TOGGLE_WINV => {
                 let next_enabled = !hotkey_winv::is_hook_enabled();
                 hotkey_winv::set_hook_enabled(next_enabled);
@@ -78,9 +90,11 @@ pub fn build_tray(app: &App) -> tauri::Result<()> {
             }
             MENU_OPEN_DATA => {
                 if let Some(state) = app.try_state::<AppState>() {
-                    let data_dir = state.config.data_dir.clone();
-                    let _ = std::fs::create_dir_all(&data_dir);
-                    let _ = Command::new("explorer.exe").arg(data_dir).spawn();
+                    if let Ok(cfg) = state.config.lock() {
+                        let data_dir = cfg.data_dir.clone();
+                        let _ = std::fs::create_dir_all(&data_dir);
+                        let _ = Command::new("explorer.exe").arg(data_dir).spawn();
+                    }
                 }
             }
             MENU_RESTORE_MS => {

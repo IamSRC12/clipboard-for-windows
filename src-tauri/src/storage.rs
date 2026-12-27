@@ -572,6 +572,9 @@ impl Storage {
         let deleted = conn
             .execute("DELETE FROM clips WHERE is_pinned = 0", [])
             .map_err(|e| format!("Failed to delete unpinned clips: {e}"))?;
+        if deleted > 0 {
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+        }
         Ok(deleted as i64)
     }
 
@@ -581,6 +584,9 @@ impl Storage {
         let deleted = conn
             .execute("DELETE FROM clips", [])
             .map_err(|e| format!("Failed to delete all clips: {e}"))?;
+        if deleted > 0 {
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;");
+        }
         Ok(deleted as i64)
     }
 

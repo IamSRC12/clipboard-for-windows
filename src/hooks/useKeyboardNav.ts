@@ -6,6 +6,7 @@ export interface UseKeyboardNavOptions {
   setActiveIndex: (index: number) => void;
   onPasteActive: () => void;
   onCopyActive: () => void;
+  onTogglePinActive: () => void;
   onDeleteActive: () => void;
   onFocusSearch: () => void;
   onEscape: () => void;
@@ -38,7 +39,7 @@ function hasTextSelection(target: EventTarget | null): boolean {
         return target.selectionStart !== target.selectionEnd;
       }
     } catch {
-      // Certain input types (e.g., email/number) do not support selectionStart.
+      // Certain input types do not support selectionStart.
     }
   }
   const sel = window.getSelection();
@@ -63,6 +64,7 @@ export function useKeyboardNav(options: UseKeyboardNavOptions): void {
         setActiveIndex,
         onPasteActive,
         onCopyActive,
+        onTogglePinActive,
         onDeleteActive,
         onFocusSearch,
         onEscape,
@@ -123,6 +125,15 @@ export function useKeyboardNav(options: UseKeyboardNavOptions): void {
         if (itemCount <= 0 || activeIndex < 0 || activeIndex >= itemCount) return;
         event.preventDefault();
         onCopyActive();
+        return;
+      }
+
+      // P toggles pin on active clip when not typing in an input.
+      if (key.toLowerCase() === "p" && !isMod && !event.altKey && !event.shiftKey) {
+        if (isEditableElement(target)) return;
+        if (itemCount <= 0 || activeIndex < 0 || activeIndex >= itemCount) return;
+        event.preventDefault();
+        onTogglePinActive();
         return;
       }
 

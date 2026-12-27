@@ -218,7 +218,7 @@ export function PinnedStrip({
                     size={11}
                     strokeWidth={2}
                     className="shrink-0"
-                    style={{ color: "#2563EB", fill: "#2563EB" }}
+                    style={{ color: "var(--cfw-accent)", fill: "var(--cfw-accent)" }}
                   />
                   <input
                     ref={editInputRef}
@@ -262,7 +262,7 @@ export function PinnedStrip({
                     size={12}
                     strokeWidth={2}
                     className="shrink-0 -rotate-45"
-                    style={{ color: "#2563EB", fill: "#2563EB" }}
+                    style={{ color: "var(--cfw-accent)", fill: "var(--cfw-accent)" }}
                     aria-hidden="true"
                   />
                   <span

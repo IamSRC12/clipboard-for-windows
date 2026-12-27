@@ -1,17 +1,26 @@
-import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, ClipboardList, Trash2, X } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { AlertTriangle, ClipboardList, Settings, Trash2, X } from "lucide-react";
 
 export interface TitleBarProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  settingsOpen: boolean;
+  onToggleSettings: () => void;
   onDeleteUnpinned: () => Promise<void> | void;
   onDeleteAll: () => Promise<void> | void;
   onClose: () => void;
 }
 
+function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
 export function TitleBar({
   open,
   onOpenChange,
+  settingsOpen,
+  onToggleSettings,
   onDeleteUnpinned,
   onDeleteAll,
   onClose,
@@ -38,6 +47,19 @@ export function TitleBar({
     document.addEventListener("mousedown", handlePointerDown);
     return () => document.removeEventListener("mousedown", handlePointerDown);
   }, [open, onOpenChange]);
+
+  const handleHeaderMouseDown = (event: React.MouseEvent<HTMLElement>) => {
+    if (event.button !== 0 || !isTauriRuntime()) return;
+    const target = event.target as HTMLElement | null;
+    if (target && target.closest(".no-drag, button, input, [role='menu']")) {
+      return;
+    }
+    void getCurrentWindow()
+      .startDragging()
+      .catch(() => {
+        // Fallback handled by data-tauri-drag-region
+      });
+  };
 
   const handleToggleMenu = () => {
     setConfirmDeleteAll(false);
@@ -74,7 +96,8 @@ export function TitleBar({
   return (
     <header
       data-tauri-drag-region
-      className="relative flex h-[38px] shrink-0 items-center justify-between px-3.5 select-none"
+      onMouseDown={handleHeaderMouseDown}
+      className="relative flex h-[38px] shrink-0 items-center justify-between px-3.5 select-none cursor-grab active:cursor-grabbing"
     >
       <div
         data-tauri-drag-region
@@ -83,7 +106,7 @@ export function TitleBar({
         <ClipboardList
           size={15.5}
           strokeWidth={1.9}
-          className="shrink-0 text-[#334155] pointer-events-none"
+          className="shrink-0 text-[var(--cfw-text-secondary)] pointer-events-none"
           aria-hidden="true"
         />
         <span
@@ -94,7 +117,22 @@ export function TitleBar({
         </span>
       </div>
 
-      <div className="no-drag flex shrink-0 items-center gap-1">
+      <div className="no-drag flex shrink-0 items-center gap-1 cursor-default">
+        <button
+          type="button"
+          onClick={onToggleSettings}
+          aria-label="Settings"
+          title="Settings"
+          aria-pressed={settingsOpen}
+          className={`flex h-[26px] w-[26px] items-center justify-center rounded-[7px] transition-colors ${
+            settingsOpen
+              ? "bg-[var(--cfw-pill-active)] text-[var(--cfw-accent)]"
+              : "text-[var(--cfw-text-secondary)] hover:bg-[var(--cfw-surface-hover)] hover:text-[var(--cfw-text-primary)]"
+          }`}
+        >
+          <Settings size={14} strokeWidth={1.85} aria-hidden="true" />
+        </button>
+
         <div ref={menuContainerRef} className="relative">
           <button
             type="button"
@@ -191,7 +229,7 @@ export function TitleBar({
           type="button"
           onClick={onClose}
           aria-label="Hide clipboard window"
-          title="Hide"
+          title="Hide (Esc or Win+V)"
           className="flex h-[26px] w-[26px] items-center justify-center rounded-[7px] text-[var(--cfw-text-secondary)] transition-colors hover:bg-[rgba(15,23,42,0.06)] hover:text-[var(--cfw-text-primary)]"
         >
           <X size={15} strokeWidth={1.9} aria-hidden="true" />

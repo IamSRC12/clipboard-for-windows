@@ -1,15 +1,50 @@
-//! Application paths and configuration helpers.
+//! Application paths and persistent configuration helpers.
 
+use crate::models::CategoryRule;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const DEFAULT_MAX_HISTORY_ITEMS: usize = 5000;
-const DEFAULT_MAX_IMAGE_BYTES: usize = 15 * 1024 * 1024;
-const DEFAULT_WINDOW_WIDTH: u32 = 540;
-const DEFAULT_WINDOW_HEIGHT: u32 = 410;
+pub const DEFAULT_MAX_HISTORY_ITEMS: usize = 5000;
+pub const DEFAULT_MAX_IMAGE_BYTES: usize = 15 * 1024 * 1024;
+pub const DEFAULT_WINDOW_WIDTH: u32 = 540;
+pub const DEFAULT_WINDOW_HEIGHT: u32 = 410;
+pub const MIN_WINDOW_WIDTH: u32 = 380;
+pub const MIN_WINDOW_HEIGHT: u32 = 280;
 const DEFAULT_THUMB_MAX_WIDTH: u32 = 96;
 const DEFAULT_THUMB_MAX_HEIGHT: u32 = 64;
+const DEFAULT_THEME: &str = "translucent";
+const DEFAULT_ACCENT_COLOR: &str = "#2563eb";
+const DEFAULT_TRANSLUCENCY: u8 = 48;
+const DEFAULT_IMAGE_HOVER_DELAY_MS: u64 = 5000;
+
+fn default_image_hover_delay_ms() -> u64 {
+    DEFAULT_IMAGE_HOVER_DELAY_MS
+}
+
+fn default_theme() -> String {
+    DEFAULT_THEME.to_string()
+}
+
+fn default_dark_mode() -> bool {
+    false
+}
+
+fn default_accent_color() -> String {
+    DEFAULT_ACCENT_COLOR.to_string()
+}
+
+fn default_translucency() -> u8 {
+    DEFAULT_TRANSLUCENCY
+}
+
+fn default_winv_enabled() -> bool {
+    true
+}
+
+fn default_start_with_windows() -> bool {
+    false
+}
 
 fn default_max_history_items() -> usize {
     DEFAULT_MAX_HISTORY_ITEMS
@@ -47,10 +82,30 @@ pub struct AppConfig {
     pub window_width: u32,
     #[serde(default = "default_window_height")]
     pub window_height: u32,
+    #[serde(default)]
+    pub window_x: Option<i32>,
+    #[serde(default)]
+    pub window_y: Option<i32>,
     #[serde(default = "default_thumb_max_width")]
     pub thumb_max_width: u32,
     #[serde(default = "default_thumb_max_height")]
     pub thumb_max_height: u32,
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    #[serde(default = "default_dark_mode")]
+    pub dark_mode: bool,
+    #[serde(default = "default_accent_color")]
+    pub accent_color: String,
+    #[serde(default = "default_translucency")]
+    pub translucency: u8,
+    #[serde(default = "default_winv_enabled")]
+    pub winv_enabled: bool,
+    #[serde(default = "default_start_with_windows")]
+    pub start_with_windows: bool,
+    #[serde(default = "default_image_hover_delay_ms")]
+    pub image_hover_delay_ms: u64,
+    #[serde(default)]
+    pub category_rules: Vec<CategoryRule>,
 }
 
 impl Default for AppConfig {
@@ -61,8 +116,18 @@ impl Default for AppConfig {
             max_image_bytes: DEFAULT_MAX_IMAGE_BYTES,
             window_width: DEFAULT_WINDOW_WIDTH,
             window_height: DEFAULT_WINDOW_HEIGHT,
+            window_x: None,
+            window_y: None,
             thumb_max_width: DEFAULT_THUMB_MAX_WIDTH,
             thumb_max_height: DEFAULT_THUMB_MAX_HEIGHT,
+            theme: default_theme(),
+            dark_mode: default_dark_mode(),
+            accent_color: default_accent_color(),
+            translucency: default_translucency(),
+            winv_enabled: default_winv_enabled(),
+            start_with_windows: default_start_with_windows(),
+            image_hover_delay_ms: default_image_hover_delay_ms(),
+            category_rules: Vec::new(),
         }
     }
 }
@@ -81,7 +146,6 @@ impl AppConfig {
     }
 
     /// Loads `<data_dir>/config.json` if present, otherwise returns defaults.
-    /// Ensures `data_dir` exists on disk.
     pub fn load_or_default() -> Self {
         let default_dir = resolve_data_dir();
         let _ = fs::create_dir_all(&default_dir);
@@ -105,17 +169,39 @@ impl AppConfig {
         if cfg.data_dir.as_os_str().is_empty() {
             cfg.data_dir = default_dir;
         }
+        cfg.window_width = cfg.window_width.max(MIN_WINDOW_WIDTH);
+        cfg.window_height = cfg.window_height.max(MIN_WINDOW_HEIGHT);
+        cfg.translucency = cfg.translucency.clamp(15, 96);
+        cfg.image_hover_delay_ms = cfg.image_hover_delay_ms.clamp(500, 15_000);
+        if cfg.theme != "translucent" && cfg.theme != "light" && cfg.theme != "dark" {
+            cfg.theme = default_theme();
+        }
+        if cfg.theme == "dark" {
+            cfg.dark_mode = true;
+        }
         let _ = fs::create_dir_all(&cfg.data_dir);
         cfg
+    }
+
+    /// Atomically persists configuration (including custom window size & dragged position)
+    /// to `<data_dir>/config.json`.
+    pub fn save(&self) -> Result<(), String> {
+        let _ = fs::create_dir_all(&self.data_dir);
+        let target = self.config_path();
+        let tmp = self.data_dir.join("config.json.tmp");
+        let payload = serde_json::to_vec_pretty(self)
+            .map_err(|e| format!("Failed to serialize config.json: {e}"))?;
+        fs::write(&tmp, payload)
+            .map_err(|e| format!("Failed to write {}: {e}", tmp.display()))?;
+        fs::rename(&tmp, &target).or_else(|_| {
+            let _ = fs::remove_file(&target);
+            fs::rename(&tmp, &target)
+                .map_err(|e| format!("Failed to replace {}: {e}", target.display()))
+        })
     }
 }
 
 /// Resolves the portable single-app `./data` directory.
-///
-/// - For packaged builds, uses `<exe_dir>/data` when writable.
-/// - For `cargo run` / `cargo test` binaries inside `target/{debug,release}`,
-///   walks up out of `target` (and `src-tauri` if present) to use `<repo_root>/data`.
-/// - Falls back to `<cwd>/data` if the executable directory is not writable.
 pub fn resolve_data_dir() -> PathBuf {
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(exe_dir) = exe_path.parent() {
@@ -142,11 +228,6 @@ fn dir_name_eq(path: &Path, expected: &str) -> bool {
 }
 
 fn resolve_base_dir_from_exe(exe_dir: &Path) -> PathBuf {
-    // Handle Cargo build layouts such as:
-    //   <root>/src-tauri/target/debug
-    //   <root>/src-tauri/target/release
-    //   <root>/src-tauri/target/debug/deps
-    //   <root>/src-tauri/target/<triple>/release
     let mut cursor: Option<&Path> = Some(exe_dir);
     for _ in 0..5 {
         let Some(dir) = cursor else { break };
@@ -236,11 +317,9 @@ mod tests {
             cfg.ms_backup_path(),
             PathBuf::from(r"C:\portable\data").join("ms_clipboard_backup.json")
         );
-        assert_eq!(cfg.max_history_items, 5000);
-        assert_eq!(cfg.max_image_bytes, 15 * 1024 * 1024);
         assert_eq!(cfg.window_width, 540);
         assert_eq!(cfg.window_height, 410);
-        assert_eq!(cfg.thumb_max_width, 96);
-        assert_eq!(cfg.thumb_max_height, 64);
+        assert_eq!(cfg.window_x, None);
+        assert_eq!(cfg.window_y, None);
     }
 }

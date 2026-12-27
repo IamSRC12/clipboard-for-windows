@@ -68,3 +68,29 @@ export interface MigrationReport {
   registry_disabled: boolean;
   note: string;
 }
+
+export type AppTheme = "translucent" | "light" | "dark";
+
+export type RuleMatchKind = "any" | "text" | "link" | "code" | "image";
+
+export interface CategoryRule {
+  id: string;
+  category_slug: string;
+  match_kind: RuleMatchKind;
+  min_chars: number | null;
+  max_chars: number | null;
+  contains: string | null;
+  enabled: boolean;
+}
+
+export interface AppSettings {
+  theme: AppTheme;
+  dark_mode: boolean;
+  accent_color: string;
+  translucency: number;
+  winv_enabled: boolean;
+  start_with_windows: boolean;
+  max_history_items: number;
+  image_hover_delay_ms: number;
+  category_rules: CategoryRule[];
+}

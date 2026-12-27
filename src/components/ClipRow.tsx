@@ -1,20 +1,38 @@
-import React from "react";
-import { Code2, Copy, FileText, Link2, Pin, Trash2 } from "lucide-react";
-import type { ClipItem } from "../types";
+import React, { useEffect, useRef, useState } from "react";
+import { Check, Code2, Copy, FileText, Link2, Pin, Tag, Trash2 } from "lucide-react";
+import type { CategoryItem, ClipItem } from "../types";
 
 export interface ClipRowProps {
   item: ClipItem;
   isActive: boolean;
+  customCategories: CategoryItem[];
+  nowTick: number;
+  imageHoverDelayMs?: number;
+  onImageHoverPreview?: (item: ClipItem) => void;
   onSelect: () => void;
   onPaste: () => void;
   onCopy: () => void;
   onTogglePin: () => void;
+  onSetCategory: (categorySlug: string) => void;
   onDelete: () => void;
 }
 
-function formatRelativeTime(timestamp: number): string {
+function defaultCategorySlugForKind(kind: ClipItem["kind"]): string {
+  switch (kind) {
+    case "link":
+      return "links";
+    case "code":
+      return "code";
+    case "image":
+      return "images";
+    default:
+      return "text";
+  }
+}
+
+function formatRelativeTime(timestamp: number, nowMs: number): string {
   const tsMs = timestamp > 0 && timestamp < 1e12 ? timestamp * 1000 : timestamp;
-  const diffSec = Math.max(0, Math.floor((Date.now() - tsMs) / 1000));
+  const diffSec = Math.max(0, Math.floor((nowMs - tsMs) / 1000));
 
   if (diffSec < 45) return "just now";
   const mins = Math.floor(diffSec / 60);
@@ -48,8 +66,7 @@ function getPreviewLine(item: ClipItem): string {
 function AppIconBadge({ item }: { item: ClipItem }): JSX.Element {
   const src = (item.source_app || "").toLowerCase();
 
-  // VS Code / Cursor
-  if (src.includes("code.exe") || src.includes("cursor.exe") || /\b(vscode|code|cursor)\b/.test(src)) {
+  if (src.includes("code.exe") || src.includes("cursor.exe") || /(vscode|code|cursor)/.test(src)) {
     return (
       <span
         className="w-7 h-7 rounded-[7px] shrink-0 flex items-center justify-center"
@@ -68,7 +85,6 @@ function AppIconBadge({ item }: { item: ClipItem }): JSX.Element {
     );
   }
 
-  // Terminal / PowerShell / cmd
   if (
     src.includes("terminal") ||
     src.includes("powershell") ||
@@ -104,7 +120,6 @@ function AppIconBadge({ item }: { item: ClipItem }): JSX.Element {
     );
   }
 
-  // Snipping Tool / Image
   if (
     item.kind === "image" ||
     src.includes("snippingtool") ||
@@ -139,7 +154,6 @@ function AppIconBadge({ item }: { item: ClipItem }): JSX.Element {
     );
   }
 
-  // Chrome / Edge / Firefox / Brave
   if (
     src.includes("chrome") ||
     src.includes("msedge") ||
@@ -165,7 +179,6 @@ function AppIconBadge({ item }: { item: ClipItem }): JSX.Element {
     );
   }
 
-  // Kind-based Lucide fallback
   if (item.kind === "link") {
     return (
       <span
@@ -204,14 +217,74 @@ function AppIconBadge({ item }: { item: ClipItem }): JSX.Element {
 export const ClipRow: React.FC<ClipRowProps> = ({
   item,
   isActive,
+  customCategories,
+  nowTick,
+  imageHoverDelayMs = 5000,
+  onImageHoverPreview,
   onSelect,
   onPaste,
   onCopy,
   onTogglePin,
+  onSetCategory,
   onDelete,
 }) => {
+  const [catMenuOpen, setCatMenuOpen] = useState(false);
+  const catMenuRef = useRef<HTMLDivElement>(null);
+  const hoverTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (hoverTimerRef.current !== null) {
+        window.clearTimeout(hoverTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleMouseEnter = () => {
+    if (item.kind !== "image" || !onImageHoverPreview || imageHoverDelayMs <= 0) {
+      return;
+    }
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+    }
+    hoverTimerRef.current = window.setTimeout(() => {
+      hoverTimerRef.current = null;
+      onImageHoverPreview(item);
+    }, imageHoverDelayMs);
+  };
+
+  const handleMouseLeave = () => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    if (!catMenuOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (catMenuRef.current && !catMenuRef.current.contains(event.target as Node)) {
+        setCatMenuOpen(false);
+      }
+    };
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        setCatMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKey, true);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKey, true);
+    };
+  }, [catMenuOpen]);
+
   const preview = getPreviewLine(item);
-  const relativeTime = formatRelativeTime(item.updated_at);
+  const relativeTime = formatRelativeTime(item.updated_at, nowTick);
+  const assignedCustom = customCategories.find((c) => c.slug === item.category);
+  const defaultSlug = defaultCategorySlugForKind(item.kind);
 
   const handleRowKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.target !== event.currentTarget) return;
@@ -228,17 +301,13 @@ export const ClipRow: React.FC<ClipRowProps> = ({
       tabIndex={-1}
       onClick={onPaste}
       onFocus={onSelect}
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
       onKeyDown={handleRowKeyDown}
       title={item.kind === "image" ? preview : item.content_text}
-      className={`group flex items-center gap-2.5 h-[52px] px-2.5 py-1.5 rounded-[10px] border cursor-pointer select-none transition-colors duration-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)] ${
-        isActive
-          ? ""
-          : "hover:bg-[var(--cfw-surface-hover)] hover:border-[var(--cfw-border-strong)]"
+      className={`group relative flex items-center gap-2.5 h-[52px] px-2.5 py-1.5 rounded-[10px] border cursor-pointer select-none transition-colors duration-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)] ${
+        isActive ? "clip-row-active" : "clip-row"
       }`}
-      style={{
-        background: isActive ? "var(--cfw-surface-active)" : "var(--cfw-surface)",
-        borderColor: isActive ? "rgba(37, 99, 235, 0.25)" : "var(--cfw-border)",
-      }}
     >
       <AppIconBadge item={item} />
 
@@ -259,14 +328,84 @@ export const ClipRow: React.FC<ClipRowProps> = ({
           {preview}
         </div>
         <div
-          className="text-[11px] leading-[1.2] mt-0.5 truncate"
+          className="flex items-center gap-1.5 text-[11px] leading-[1.2] mt-0.5 truncate"
           style={{ color: "var(--cfw-text-muted)" }}
         >
-          {relativeTime}
+          <span className="truncate">{relativeTime}</span>
+          {assignedCustom && (
+            <span className="inline-flex items-center rounded-full bg-[var(--cfw-accent-soft)] px-1.5 py-[1px] text-[10px] font-medium text-[var(--cfw-accent)] shrink-0">
+              {assignedCustom.name}
+            </span>
+          )}
         </div>
       </div>
 
       <div className="flex items-center gap-0.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+        {customCategories.length > 0 && (
+          <div ref={catMenuRef} className="relative">
+            <button
+              type="button"
+              aria-label="Assign category"
+              title={assignedCustom ? `Category: ${assignedCustom.name}` : "Assign category"}
+              onClick={(e) => {
+                e.stopPropagation();
+                setCatMenuOpen((prev) => !prev);
+              }}
+              className="w-[26px] h-[26px] rounded-md flex items-center justify-center cursor-pointer transition-colors hover:bg-slate-900/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)]"
+              style={{ color: assignedCustom ? "var(--cfw-accent)" : "var(--cfw-text-secondary)" }}
+            >
+              <Tag size={13.5} strokeWidth={1.85} />
+            </button>
+
+            {catMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Assign category"
+                className="flyout-acrylic absolute right-0 top-[30px] z-50 min-w-[144px] rounded-[9px] p-1"
+              >
+                {customCategories.map((cat) => {
+                  const selected = item.category === cat.slug;
+                  return (
+                    <button
+                      key={cat.slug}
+                      type="button"
+                      role="menuitem"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setCatMenuOpen(false);
+                        onSetCategory(selected ? defaultSlug : cat.slug);
+                      }}
+                      className="flex w-full items-center justify-between gap-2 rounded-[6px] px-2 py-1 text-left text-[12px] font-medium text-[var(--cfw-text-primary)] hover:bg-[rgba(15,23,42,0.06)]"
+                    >
+                      <span className="truncate">{cat.name}</span>
+                      {selected && (
+                        <Check size={12.5} strokeWidth={2.2} className="shrink-0 text-[var(--cfw-accent)]" />
+                      )}
+                    </button>
+                  );
+                })}
+                {assignedCustom && (
+                  <>
+                    <div className="my-1 h-px bg-[var(--cfw-border)]" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setCatMenuOpen(false);
+                        onSetCategory(defaultSlug);
+                      }}
+                      className="flex w-full items-center rounded-[6px] px-2 py-1 text-left text-[11.5px] font-medium text-[var(--cfw-text-muted)] hover:bg-[rgba(15,23,42,0.06)] hover:text-[var(--cfw-text-primary)]"
+                    >
+                      Reset to default
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         <button
           type="button"
           aria-label="Copy clip"
@@ -284,25 +423,25 @@ export const ClipRow: React.FC<ClipRowProps> = ({
         <button
           type="button"
           aria-label={item.is_pinned ? "Unpin clip" : "Pin clip"}
-          title={item.is_pinned ? "Unpin" : "Pin"}
+          title={item.is_pinned ? "Unpin (P)" : "Pin (P)"}
           onClick={(e) => {
             e.stopPropagation();
             onTogglePin();
           }}
           className="w-[26px] h-[26px] rounded-md flex items-center justify-center cursor-pointer transition-colors hover:bg-slate-900/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)]"
-          style={{ color: item.is_pinned ? "#2563EB" : "var(--cfw-text-secondary)" }}
+          style={{ color: item.is_pinned ? "var(--cfw-accent)" : "var(--cfw-text-secondary)" }}
         >
           <Pin
             size={14}
             strokeWidth={1.85}
-            style={{ fill: item.is_pinned ? "#2563EB" : "none" }}
+            style={{ fill: item.is_pinned ? "var(--cfw-accent)" : "none" }}
           />
         </button>
 
         <button
           type="button"
           aria-label="Delete clip"
-          title="Delete"
+          title="Delete (Del)"
           onClick={(e) => {
             e.stopPropagation();
             onDelete();

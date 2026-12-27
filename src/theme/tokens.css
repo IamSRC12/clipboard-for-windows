@@ -3,25 +3,78 @@
 @tailwind utilities;
 
 :root {
-  --cfw-shell-bg: rgba(246, 249, 253, 0.72);
-  --cfw-surface: rgba(255, 255, 255, 0.56);
-  --cfw-surface-hover: rgba(255, 255, 255, 0.82);
-  --cfw-surface-active: rgba(235, 243, 255, 0.86);
-  --cfw-flyout-bg: rgba(248, 250, 254, 0.9);
+  --cfw-shell-alpha: 0.42;
+  --cfw-shell-bg: rgba(246, 249, 253, var(--cfw-shell-alpha));
+  --cfw-surface: rgba(255, 255, 255, 0.44);
+  --cfw-surface-hover: rgba(255, 255, 255, 0.68);
+  --cfw-surface-active: color-mix(in srgb, var(--cfw-accent) 14%, rgba(255, 255, 255, 0.72));
+  --cfw-flyout-bg: rgba(248, 250, 254, 0.94);
   --cfw-border: rgba(15, 23, 42, 0.08);
   --cfw-border-strong: rgba(15, 23, 42, 0.14);
+  --cfw-shell-border: rgba(15, 23, 42, 0.12);
+  --cfw-shell-highlight: rgba(255, 255, 255, 0.72);
   --cfw-text-primary: #0f172a;
   --cfw-text-secondary: #475569;
   --cfw-text-muted: #64748b;
   --cfw-accent: #2563eb;
-  --cfw-accent-soft: rgba(37, 99, 235, 0.12);
-  --cfw-pill-active: rgba(208, 222, 240, 0.78);
-  --cfw-pill-active-border: rgba(37, 99, 235, 0.18);
+  --cfw-accent-soft: color-mix(in srgb, var(--cfw-accent) 14%, transparent);
+  --cfw-pill-active: color-mix(in srgb, var(--cfw-accent) 18%, rgba(255, 255, 255, 0.78));
+  --cfw-pill-active-border: color-mix(in srgb, var(--cfw-accent) 26%, transparent);
   --cfw-danger: #dc2626;
   --cfw-danger-soft: rgba(220, 38, 38, 0.1);
   --cfw-radius-shell: 12px;
   --cfw-radius-card: 10px;
   --cfw-radius-pill: 9999px;
+}
+
+:root[data-theme="light"] {
+  --cfw-shell-bg: #f6f8fc;
+  --cfw-surface: #ffffff;
+  --cfw-surface-hover: #f1f5f9;
+  --cfw-surface-active: color-mix(in srgb, var(--cfw-accent) 10%, #ffffff);
+  --cfw-flyout-bg: #ffffff;
+  --cfw-border: rgba(15, 23, 42, 0.09);
+  --cfw-border-strong: rgba(15, 23, 42, 0.16);
+  --cfw-shell-border: rgba(15, 23, 42, 0.14);
+  --cfw-shell-highlight: rgba(255, 255, 255, 0.9);
+}
+
+:root[data-theme="dark"] {
+  --cfw-shell-bg: #141821;
+  --cfw-surface: rgba(30, 36, 48, 0.92);
+  --cfw-surface-hover: rgba(42, 49, 64, 0.98);
+  --cfw-surface-active: color-mix(in srgb, var(--cfw-accent) 24%, rgba(30, 36, 48, 0.96));
+  --cfw-flyout-bg: #1c222e;
+  --cfw-border: rgba(255, 255, 255, 0.08);
+  --cfw-border-strong: rgba(255, 255, 255, 0.15);
+  --cfw-shell-border: rgba(255, 255, 255, 0.12);
+  --cfw-shell-highlight: rgba(255, 255, 255, 0.08);
+  --cfw-text-primary: #f1f5f9;
+  --cfw-text-secondary: #cbd5e1;
+  --cfw-text-muted: #94a3b8;
+  --cfw-pill-active: color-mix(in srgb, var(--cfw-accent) 28%, rgba(30, 36, 48, 0.92));
+  --cfw-pill-active-border: color-mix(in srgb, var(--cfw-accent) 45%, transparent);
+  --cfw-danger: #f87171;
+  --cfw-danger-soft: rgba(248, 113, 113, 0.14);
+}
+
+:root[data-theme="translucent"][data-mode="dark"] {
+  --cfw-shell-bg: rgba(20, 24, 34, var(--cfw-shell-alpha));
+  --cfw-surface: rgba(255, 255, 255, 0.07);
+  --cfw-surface-hover: rgba(255, 255, 255, 0.12);
+  --cfw-surface-active: color-mix(in srgb, var(--cfw-accent) 24%, rgba(255, 255, 255, 0.1));
+  --cfw-flyout-bg: rgba(24, 29, 41, 0.92);
+  --cfw-border: rgba(255, 255, 255, 0.09);
+  --cfw-border-strong: rgba(255, 255, 255, 0.16);
+  --cfw-shell-border: rgba(255, 255, 255, 0.13);
+  --cfw-shell-highlight: rgba(255, 255, 255, 0.1);
+  --cfw-text-primary: #f1f5f9;
+  --cfw-text-secondary: #cbd5e1;
+  --cfw-text-muted: #94a3b8;
+  --cfw-pill-active: color-mix(in srgb, var(--cfw-accent) 28%, rgba(255, 255, 255, 0.12));
+  --cfw-pill-active-border: color-mix(in srgb, var(--cfw-accent) 45%, transparent);
+  --cfw-danger: #f87171;
+  --cfw-danger-soft: rgba(248, 113, 113, 0.14);
 }
 
 @layer base {
@@ -73,10 +126,11 @@
   overflow: hidden;
   border-radius: var(--cfw-radius-shell);
   background: var(--cfw-shell-bg);
-  backdrop-filter: blur(28px) saturate(150%);
-  -webkit-backdrop-filter: blur(28px) saturate(150%);
-  border: 1px solid rgba(15, 23, 42, 0.12);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+  /* Let native Windows Acrylic handle real-time desktop blur directly */
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid var(--cfw-shell-border);
+  box-shadow: inset 0 1px 0 var(--cfw-shell-highlight);
   user-select: none;
 }
 
@@ -84,30 +138,30 @@
   background: var(--cfw-flyout-bg);
   backdrop-filter: blur(24px) saturate(150%);
   -webkit-backdrop-filter: blur(24px) saturate(150%);
-  border: 1px solid rgba(15, 23, 42, 0.12);
-  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14),
-    0 2px 6px rgba(15, 23, 42, 0.06),
-    inset 0 1px 0 rgba(255, 255, 255, 0.82);
+  border: 1px solid var(--cfw-border-strong);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.2),
+    0 2px 6px rgba(0, 0, 0, 0.08),
+    inset 0 1px 0 var(--cfw-shell-highlight);
 }
 
 .search-shell {
   background: var(--cfw-surface);
   border: 1px solid var(--cfw-border);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  box-shadow: inset 0 1px 0 var(--cfw-shell-highlight);
   transition: background-color 140ms ease, border-color 140ms ease,
     box-shadow 140ms ease;
 }
 
 .search-shell:hover {
-  background: rgba(255, 255, 255, 0.68);
+  background: var(--cfw-surface-hover);
   border-color: var(--cfw-border-strong);
 }
 
 .search-shell:focus-within {
-  background: rgba(255, 255, 255, 0.86);
-  border-color: rgba(37, 99, 235, 0.45);
-  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12),
-    inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  background: var(--cfw-surface-hover);
+  border-color: color-mix(in srgb, var(--cfw-accent) 55%, transparent);
+  box-shadow: 0 0 0 2px var(--cfw-accent-soft),
+    inset 0 1px 0 var(--cfw-shell-highlight);
 }
 
 .search-shell input:focus-visible {
@@ -175,4 +229,30 @@
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+.clip-row {
+  background: var(--cfw-surface);
+  border-color: var(--cfw-border);
+}
+
+.clip-row:hover {
+  background: var(--cfw-surface-hover);
+  border-color: var(--cfw-border-strong);
+}
+
+.clip-row-active {
+  background: var(--cfw-surface-active);
+  border-color: color-mix(in srgb, var(--cfw-accent) 34%, transparent);
+}
+
+.resize-grip {
+  color: var(--cfw-text-muted);
+  opacity: 0.45;
+  transition: color 120ms ease, opacity 120ms ease;
+}
+
+.resize-grip:hover {
+  color: var(--cfw-accent);
+  opacity: 0.9;
 }

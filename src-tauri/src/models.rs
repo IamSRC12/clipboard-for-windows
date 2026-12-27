@@ -112,3 +112,41 @@ pub struct MigrationReport {
     pub registry_disabled: bool,
     pub note: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CategoryRule {
+    pub id: String,
+    pub category_slug: String,
+    pub match_kind: String,
+    #[serde(default)]
+    pub min_chars: Option<usize>,
+    #[serde(default)]
+    pub max_chars: Option<usize>,
+    #[serde(default)]
+    pub contains: Option<String>,
+    #[serde(default = "default_rule_enabled")]
+    pub enabled: bool,
+}
+
+fn default_rule_enabled() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppSettings {
+    pub theme: String,
+    pub dark_mode: bool,
+    pub accent_color: String,
+    pub translucency: u8,
+    pub winv_enabled: bool,
+    pub start_with_windows: bool,
+    pub max_history_items: usize,
+    #[serde(default = "default_hover_delay")]
+    pub image_hover_delay_ms: u64,
+    #[serde(default)]
+    pub category_rules: Vec<CategoryRule>,
+}
+
+fn default_hover_delay() -> u64 {
+    5000
+}

@@ -1,7 +1,7 @@
 //! Win32 clipboard writer and focus-restoring `Ctrl+V` paste engine.
 
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use image::ImageFormat;
 use windows::core::w;
@@ -11,28 +11,29 @@ use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
-    VIRTUAL_KEY, VK_CONTROL, VK_V,
+    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+    KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU,
+    VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow, SetForegroundWindow,
     ShowWindow, SW_RESTORE,
 };
 
-// Standard Win32 clipboard format constants (defined locally so we don't depend on Win32_System_Ole).
 const CF_DIB: u32 = 8;
 const CF_UNICODETEXT: u32 = 13;
 
 const OPEN_CLIPBOARD_RETRIES: usize = 8;
 const OPEN_CLIPBOARD_RETRY_DELAY_MS: u64 = 20;
 const FOCUS_SETTLE_DELAY_MS: u64 = 55;
+const MODIFIER_RELEASE_TIMEOUT_MS: u64 = 800;
 
 struct ClipboardGuard;
 
 impl Drop for ClipboardGuard {
     fn drop(&mut self) {
-        // SAFETY: Only constructed after a successful `OpenClipboard`.
         let _ = unsafe { CloseClipboard() };
     }
 }
@@ -40,7 +41,6 @@ impl Drop for ClipboardGuard {
 fn open_clipboard_with_retry() -> Result<ClipboardGuard, String> {
     let mut last_err = String::new();
     for attempt in 0..OPEN_CLIPBOARD_RETRIES {
-        // SAFETY: Default/null HWND associates the open clipboard session with the current task.
         match unsafe { OpenClipboard(HWND::default()) } {
             Ok(()) => return Ok(ClipboardGuard),
             Err(e) => {
@@ -56,13 +56,10 @@ fn open_clipboard_with_retry() -> Result<ClipboardGuard, String> {
     ))
 }
 
-/// Allocates moveable global memory, copies `bytes` into it, and transfers ownership
-/// to the clipboard via `SetClipboardData`. Frees the allocation on failure only.
 fn set_clipboard_bytes(format: u32, bytes: &[u8]) -> Result<(), String> {
     if bytes.is_empty() {
         return Err("cannot write empty buffer to clipboard".to_string());
     }
-    // SAFETY: Allocating `bytes.len()` moveable bytes for Win32 clipboard ownership transfer.
     let hglobal = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len()) }
         .map_err(|e| format!("GlobalAlloc failed: {e}"))?;
 
@@ -72,13 +69,11 @@ fn set_clipboard_bytes(format: u32, bytes: &[u8]) -> Result<(), String> {
         return Err("GlobalLock returned null".to_string());
     }
 
-    // SAFETY: `ptr` is valid for `bytes.len()` bytes while locked; `bytes` does not overlap.
     unsafe {
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
         let _ = GlobalUnlock(hglobal);
     }
 
-    // SAFETY: On success, the OS takes ownership of `hglobal` and we MUST NOT free it.
     if let Err(e) = unsafe { SetClipboardData(format, HANDLE(hglobal.0)) } {
         let _ = unsafe { GlobalFree(hglobal) };
         return Err(format!("SetClipboardData({format}) failed: {e}"));
@@ -91,7 +86,6 @@ pub fn write_text_to_clipboard(text: &str) -> Result<(), String> {
     crate::clipboard_monitor::mark_self_write();
 
     let _guard = open_clipboard_with_retry()?;
-    // SAFETY: Clipboard is open via `_guard`.
     unsafe { EmptyClipboard() }.map_err(|e| format!("EmptyClipboard failed: {e}"))?;
 
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0u16)).collect();
@@ -105,8 +99,7 @@ pub fn write_text_to_clipboard(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Decodes `png_bytes` and writes both `CF_DIB` (32-bit bottom-up BGRA, `BI_RGB`) for legacy
-/// apps and the registered `"PNG"` format for browsers/Electron apps to preserve transparency.
+/// Decodes `png_bytes` and writes both `CF_DIB` and `"PNG"` to the Windows clipboard.
 pub fn write_image_png_to_clipboard(png_bytes: &[u8]) -> Result<(), String> {
     crate::clipboard_monitor::mark_self_write();
 
@@ -153,27 +146,23 @@ pub fn write_image_png_to_clipboard(png_bytes: &[u8]) -> Result<(), String> {
     dib.extend_from_slice(&header.biClrUsed.to_le_bytes());
     dib.extend_from_slice(&header.biClrImportant.to_le_bytes());
 
-    // Bottom-up BGRA scanlines for maximum compatibility across Windows apps.
     let raw = rgba.as_raw();
     let row_len = width as usize * 4;
     for y in (0..height as usize).rev() {
         let row = &raw[y * row_len..(y + 1) * row_len];
         for px in row.chunks_exact(4) {
-            dib.push(px[2]); // B
-            dib.push(px[1]); // G
-            dib.push(px[0]); // R
-            dib.push(px[3]); // A
+            dib.push(px[2]);
+            dib.push(px[1]);
+            dib.push(px[0]);
+            dib.push(px[3]);
         }
     }
 
     let _guard = open_clipboard_with_retry()?;
-    // SAFETY: Clipboard is open via `_guard`.
     unsafe { EmptyClipboard() }.map_err(|e| format!("EmptyClipboard failed: {e}"))?;
 
     set_clipboard_bytes(CF_DIB, &dib)?;
 
-    // Also provide the original PNG stream for modern apps (preserves alpha & lossless bytes).
-    // SAFETY: Static UTF-16 literal.
     let png_fmt = unsafe { RegisterClipboardFormatW(w!("PNG")) };
     if png_fmt != 0 {
         let _ = set_clipboard_bytes(png_fmt, png_bytes);
@@ -189,7 +178,6 @@ pub fn is_own_hwnd(hwnd: isize) -> bool {
         return false;
     }
     let mut pid: u32 = 0;
-    // SAFETY: `GetWindowThreadProcessId` safely validates `hwnd` and writes to `pid`.
     unsafe {
         GetWindowThreadProcessId(HWND(hwnd as *mut core::ffi::c_void), Some(&mut pid));
     }
@@ -199,7 +187,6 @@ pub fn is_own_hwnd(hwnd: isize) -> bool {
 /// Captures the currently active foreground window into `clipboard_monitor` if it belongs
 /// to an external process.
 pub fn capture_current_external_foreground() {
-    // SAFETY: `GetForegroundWindow` takes no arguments and may return null.
     let hwnd = unsafe { GetForegroundWindow() };
     if hwnd.0.is_null() {
         return;
@@ -210,18 +197,58 @@ pub fn capture_current_external_foreground() {
     }
 }
 
-/// Restores focus to `target_hwnd` (un-minimizing if iconic), waits briefly for focus to settle,
-/// and injects a synthetic `Ctrl+V` keystroke via `SendInput`.
+fn any_modifier_down() -> bool {
+    const MODS: &[VIRTUAL_KEY] = &[
+        VK_LWIN,
+        VK_RWIN,
+        VK_CONTROL,
+        VK_LCONTROL,
+        VK_RCONTROL,
+        VK_SHIFT,
+        VK_LSHIFT,
+        VK_RSHIFT,
+        VK_MENU,
+        VK_LMENU,
+        VK_RMENU,
+    ];
+    unsafe { MODS.iter().any(|vk| (GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000) != 0) }
+}
+
+fn wait_for_modifiers_released(timeout_ms: u64) {
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    while any_modifier_down() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(15));
+    }
+}
+
+/// Waits for physical modifier keys to release, reliably restores focus to `target_hwnd`
+/// using `AttachThreadInput` + `SetForegroundWindow`, and sends synthetic `Ctrl+V`.
 pub fn focus_hwnd_and_send_ctrl_v(target_hwnd: isize) -> Result<(), String> {
+    wait_for_modifiers_released(MODIFIER_RELEASE_TIMEOUT_MS);
+
     if target_hwnd != 0 {
         let hwnd = HWND(target_hwnd as *mut core::ffi::c_void);
-        // SAFETY: `IsWindow` checks validity before restoring or focusing `hwnd`.
         if unsafe { IsWindow(hwnd) }.as_bool() {
             unsafe {
+                let cur_tid = GetCurrentThreadId();
+                let fg_hwnd = GetForegroundWindow();
+                let fg_tid = if !fg_hwnd.0.is_null() {
+                    GetWindowThreadProcessId(fg_hwnd, None)
+                } else {
+                    0
+                };
+                let attached = fg_tid != 0
+                    && fg_tid != cur_tid
+                    && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+
                 if IsIconic(hwnd).as_bool() {
                     let _ = ShowWindow(hwnd, SW_RESTORE);
                 }
                 let _ = SetForegroundWindow(hwnd);
+
+                if attached {
+                    let _ = AttachThreadInput(cur_tid, fg_tid, false);
+                }
             }
             thread::sleep(Duration::from_millis(FOCUS_SETTLE_DELAY_MS));
         }
@@ -234,7 +261,6 @@ pub fn focus_hwnd_and_send_ctrl_v(target_hwnd: isize) -> Result<(), String> {
         keyboard_input(VK_CONTROL, KEYEVENTF_KEYUP),
     ];
 
-    // SAFETY: `inputs` is a properly initialized slice of `INPUT` structs with exact byte size.
     let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
     if sent != inputs.len() as u32 {
         return Err(format!(

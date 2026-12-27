@@ -10,38 +10,50 @@ pub mod tray;
 
 use std::sync::Mutex;
 
-use tauri::{Emitter, Manager, RunEvent, WebviewWindow, WindowEvent};
-use windows::Win32::Foundation::HWND;
-use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-};
+use tauri::{Emitter, LogicalSize, Manager, RunEvent, WindowEvent};
+use windows::core::w;
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
+use windows::Win32::System::Threading::CreateMutexW;
 
 use crate::commands::AppState;
 use crate::config::AppConfig;
 use crate::storage::Storage;
 
-fn apply_native_backdrop_and_corners(window: &WebviewWindow) {
-    // Prefer Windows 11 light Mica; fall back cleanly to frosted light Acrylic on older builds.
-    if window_vibrancy::apply_mica(window, Some(false)).is_err() {
-        let _ = window_vibrancy::apply_acrylic(window, Some((244, 247, 252, 180)));
-    }
+struct SingleInstanceGuard(HANDLE);
 
-    // Request native DWM rounded corners (Windows 11); ignore gracefully on older Windows.
-    if let Ok(tauri_hwnd) = window.hwnd() {
-        let hwnd = HWND(tauri_hwnd.0 as *mut core::ffi::c_void);
-        let preference = DWMWCP_ROUND;
-        unsafe {
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                &preference as *const _ as *const core::ffi::c_void,
-                std::mem::size_of_val(&preference) as u32,
-            );
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if !self.0 .0.is_null() {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
         }
     }
 }
 
+fn acquire_single_instance() -> Option<SingleInstanceGuard> {
+    unsafe {
+        let handle = CreateMutexW(
+            None,
+            false,
+            w!("Local\\ClipboardForWindows_SingleInstance_Mutex"),
+        )
+        .ok()?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let _ = CloseHandle(handle);
+            return None;
+        }
+        Some(SingleInstanceGuard(handle))
+    }
+}
+
 pub fn run() {
+    // Enforce single instance so duplicate Win+V hooks or clipboard monitors never spawn.
+    let Some(_instance_guard) = acquire_single_instance() else {
+        eprintln!("Clipboard for Windows is already running. Press Win+V to open it.");
+        return;
+    };
+
     let config = AppConfig::load_or_default();
     let storage = Storage::open(&config.db_path()).expect("failed to open clipboard SQLite database");
 
@@ -63,8 +75,19 @@ pub fn run() {
         move |report| storage_for_save.save_migration_report(report),
     );
 
+    let initial_width = config.window_width;
+    let initial_height = config.window_height;
+    let initial_theme = config.theme.clone();
+    let initial_dark_mode = config.dark_mode;
+    let initial_translucency = config.translucency;
+    let initial_winv_enabled = config.winv_enabled;
+    let max_history_items = config.max_history_items;
+    let thumb_max_w = config.thumb_max_width;
+    let thumb_max_h = config.thumb_max_height;
+    let max_image_bytes = config.max_image_bytes;
+
     let app_state = AppState {
-        config,
+        config: Mutex::new(config),
         storage,
         monitor: Mutex::new(None),
         hook: Mutex::new(None),
@@ -73,23 +96,46 @@ pub fn run() {
     let app = tauri::Builder::default()
         .manage(app_state)
         .on_window_event(|window, event| {
-            if window.label() == "main" {
-                if let WindowEvent::CloseRequested { api, .. } = event {
+            if window.label() != "main" {
+                return;
+            }
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
                     commands::hide_popup(window.app_handle());
                 }
+                WindowEvent::Resized(size) => {
+                    if window.is_visible().unwrap_or(false) && size.width > 0 && size.height > 0 {
+                        let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+                        let logical_w = (size.width as f64 / scale).round() as u32;
+                        let logical_h = (size.height as f64 / scale).round() as u32;
+                        commands::record_user_resize(window.app_handle(), logical_w, logical_h);
+                    }
+                }
+                WindowEvent::Moved(pos) => {
+                    if window.is_visible().unwrap_or(false) {
+                        commands::record_user_move(window.app_handle(), pos.x, pos.y);
+                    }
+                }
+                _ => {}
             }
         })
-        .setup(|app| {
+        .setup(move |app| {
             if let Some(window) = app.get_webview_window("main") {
-                apply_native_backdrop_and_corners(&window);
+                let _ = window.set_size(LogicalSize::new(
+                    initial_width as f64,
+                    initial_height as f64,
+                ));
+                commands::apply_backdrop_for_settings(
+                    &window,
+                    &initial_theme,
+                    initial_dark_mode,
+                    initial_translucency,
+                );
             }
+            hotkey_winv::set_hook_enabled(initial_winv_enabled);
 
             let state = app.state::<AppState>();
-            let max_history_items = state.config.max_history_items;
-            let thumb_max_w = state.config.thumb_max_width;
-            let thumb_max_h = state.config.thumb_max_height;
-            let max_image_bytes = state.config.max_image_bytes;
 
             // Start zero-polling Win32 clipboard listener.
             let storage_for_monitor = state.storage.clone();
@@ -98,7 +144,18 @@ pub fn run() {
                 thumb_max_w,
                 thumb_max_h,
                 max_image_bytes,
-                move |input| {
+                move |mut input| {
+                    if let Some(state) = app_for_monitor.try_state::<AppState>() {
+                        if let Ok(cfg) = state.config.lock() {
+                            if let Some(matched) = commands::match_category_rule(
+                                input.kind,
+                                &input.content_text,
+                                &cfg.category_rules,
+                            ) {
+                                input.category = Some(matched);
+                            }
+                        }
+                    }
                     if storage_for_monitor.insert_or_bump(input).is_ok() {
                         let _ = storage_for_monitor.prune_unpinned(max_history_items);
                         if let Some(window) = app_for_monitor.get_webview_window("main") {
@@ -124,11 +181,7 @@ pub fn run() {
             match hotkey_winv::start_winv_hook(move || {
                 let handle = app_for_hook.clone();
                 let _ = app_for_hook.run_on_main_thread(move || {
-                    let is_visible = handle
-                        .get_webview_window("main")
-                        .and_then(|w| w.is_visible().ok())
-                        .unwrap_or(false);
-                    if is_visible {
+                    if commands::is_popup_really_visible(&handle) {
                         commands::hide_popup(&handle);
                     } else {
                         commands::position_and_show_near_cursor(&handle);
@@ -172,9 +225,14 @@ pub fn run() {
             commands::delete_category,
             commands::hide_window,
             commands::show_window_near_cursor,
+            commands::reset_window_bounds,
             commands::get_clip_full_image,
             commands::get_migration_status,
             commands::restore_ms_clipboard,
+            commands::get_settings,
+            commands::update_settings,
+            commands::open_data_folder,
+            commands::apply_category_rules_now,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Clipboard for Windows");

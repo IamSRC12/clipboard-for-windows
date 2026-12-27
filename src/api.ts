@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  AppSettings,
   AppStateSnapshot,
   CategoryItem,
   ClipItem,
@@ -85,6 +86,10 @@ export async function showWindowNearCursor(): Promise<void> {
   return invoke<void>("show_window_near_cursor");
 }
 
+export async function resetWindowBounds(): Promise<void> {
+  return invoke<void>("reset_window_bounds");
+}
+
 export async function getClipFullImage(id: number): Promise<string | null> {
   return invoke<string | null>("get_clip_full_image", { id });
 }
@@ -95,4 +100,22 @@ export async function getMigrationStatus(): Promise<MigrationReport | null> {
 
 export async function restoreMsClipboard(): Promise<void> {
   return invoke<void>("restore_ms_clipboard");
+}
+
+export async function getSettings(): Promise<AppSettings> {
+  return invoke<AppSettings>("get_settings");
+}
+
+export async function updateSettings(
+  settings: AppSettings,
+): Promise<AppSettings> {
+  return invoke<AppSettings>("update_settings", { settings });
+}
+
+export async function openDataFolder(): Promise<void> {
+  return invoke<void>("open_data_folder");
+}
+
+export async function applyCategoryRulesNow(): Promise<number> {
+  return invoke<number>("apply_category_rules_now");
 }

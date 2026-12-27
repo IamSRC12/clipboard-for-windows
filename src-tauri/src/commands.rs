@@ -1,35 +1,205 @@
-//! Tauri IPC command handlers and shared popup window positioning helpers.
+//! Tauri IPC command handlers and shared popup window positioning/sizing helpers.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use tauri::{AppHandle, Emitter, Manager, Monitor, PhysicalPosition, State};
-use windows::Win32::Foundation::POINT;
-use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, Monitor, PhysicalPosition, State};
+use windows::Win32::Foundation::{ERROR_SUCCESS, HWND, POINT};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWINDOWATTRIBUTE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+    KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
+};
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, IsWindowVisible};
+use windows_core::{w, PCWSTR};
 
 use crate::clipboard_monitor::{self, MonitorHandle};
-use crate::config::AppConfig;
+use crate::config::{
+    AppConfig, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
+};
 use crate::hotkey_winv::{self, WinVHookHandle};
-use crate::models::{AppStateSnapshot, CategoryItem, ClipItem, ClipKind, ClipQuery, MigrationReport};
+use crate::models::{
+    AppSettings, AppStateSnapshot, CategoryItem, CategoryRule, ClipItem, ClipKind, ClipQuery,
+    MigrationReport,
+};
 use crate::ms_migration;
 use crate::paste_engine;
 use crate::storage::Storage;
 
+const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+const RUN_VALUE_NAME: PCWSTR = w!("ClipboardForWindows");
+const DWMWA_USE_IMMERSIVE_DARK_MODE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(20);
+
 const POPUP_EDGE_MARGIN_PX: i32 = 8;
 const POPUP_CURSOR_OFFSET_PX: i32 = 6;
-const DEFAULT_POPUP_WIDTH: f64 = 540.0;
-const DEFAULT_POPUP_HEIGHT: f64 = 410.0;
+
+/// Guards programmatic move/resize calls so `WindowEvent::Moved`/`Resized` only
+/// persist actual user drags and resizes.
+static PROGRAMMATIC_BOUNDS_UPDATE: AtomicBool = AtomicBool::new(false);
+static POPUP_VISIBLE: AtomicBool = AtomicBool::new(false);
+
+pub fn is_popup_really_visible(app: &AppHandle) -> bool {
+    if let Some(window) = app.get_webview_window("main") {
+        if let Ok(hwnd) = window.hwnd() {
+            let win_vis = unsafe { IsWindowVisible(HWND(hwnd.0 as *mut core::ffi::c_void)) }.as_bool();
+            if win_vis {
+                return true;
+            }
+        }
+        if window.is_visible().unwrap_or(false) {
+            return true;
+        }
+    }
+    POPUP_VISIBLE.load(Ordering::SeqCst)
+}
+
+pub fn match_category_rule(kind: ClipKind, text: &str, rules: &[CategoryRule]) -> Option<String> {
+    let char_len = text.chars().count();
+    let lower = text.to_lowercase();
+    for rule in rules {
+        if !rule.enabled || rule.category_slug.trim().is_empty() {
+            continue;
+        }
+        let kind_ok = match rule.match_kind.as_str() {
+            "any" | "" => true,
+            "text" => kind == ClipKind::Text,
+            "link" => kind == ClipKind::Link,
+            "code" => kind == ClipKind::Code,
+            "image" => kind == ClipKind::Image,
+            _ => true,
+        };
+        if !kind_ok {
+            continue;
+        }
+        if let Some(min) = rule.min_chars {
+            if char_len < min {
+                continue;
+            }
+        }
+        if let Some(max) = rule.max_chars {
+            if char_len > max {
+                continue;
+            }
+        }
+        if let Some(sub) = rule.contains.as_deref() {
+            let trimmed = sub.trim().to_lowercase();
+            if !trimmed.is_empty() && !lower.contains(&trimmed) {
+                continue;
+            }
+        }
+        return Some(rule.category_slug.clone());
+    }
+    None
+}
+
+pub fn apply_backdrop_for_settings(
+    window: &tauri::WebviewWindow,
+    theme: &str,
+    dark_mode: bool,
+    translucency: u8,
+) {
+    let _ = window_vibrancy::clear_mica(window);
+    let _ = window_vibrancy::clear_acrylic(window);
+
+    let effective_dark = theme == "dark" || (theme == "translucent" && dark_mode);
+    let t = translucency.clamp(15, 96);
+
+    if theme == "translucent" {
+        let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+        // Native Windows 11/10 Acrylic samples live windows behind floating popups.
+        // Scale alpha gently so low translucency values reveal the real background clearly.
+        let alpha = ((t as f32 / 100.0) * 150.0).round().clamp(18.0, 185.0) as u8;
+        let tint = if effective_dark {
+            (18, 22, 32, alpha)
+        } else {
+            (242, 246, 252, alpha)
+        };
+        if window_vibrancy::apply_acrylic(window, Some(tint)).is_err() {
+            let _ = window_vibrancy::apply_mica(window, Some(effective_dark));
+        }
+    } else if effective_dark {
+        let _ = window.set_background_color(Some(tauri::window::Color(20, 24, 33, 255)));
+    } else {
+        let _ = window.set_background_color(Some(tauri::window::Color(246, 248, 252, 255)));
+    }
+
+    if let Ok(tauri_hwnd) = window.hwnd() {
+        let hwnd = HWND(tauri_hwnd.0 as *mut core::ffi::c_void);
+        let corner = DWMWCP_ROUND;
+        let dark_val: u32 = if effective_dark { 1 } else { 0 };
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &corner as *const _ as *const core::ffi::c_void,
+                std::mem::size_of_val(&corner) as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &dark_val as *const _ as *const core::ffi::c_void,
+                std::mem::size_of_val(&dark_val) as u32,
+            );
+        }
+    }
+}
+
+fn set_startup_registry(enabled: bool) -> Result<(), String> {
+    unsafe {
+        let mut hkey = HKEY::default();
+        let status = RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            RUN_KEY,
+            0,
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut hkey,
+            None,
+        );
+        if status != ERROR_SUCCESS {
+            return Err(format!("Failed to open HKCU Run key ({:?})", status));
+        }
+
+        let res = if enabled {
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("Failed to locate executable: {e}"))?;
+            let cmd = format!("\"{}\"", exe.to_string_lossy());
+            let utf16: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
+            let bytes = core::slice::from_raw_parts(utf16.as_ptr() as *const u8, utf16.len() * 2);
+            let s = RegSetValueExW(hkey, RUN_VALUE_NAME, 0, REG_SZ, Some(bytes));
+            if s == ERROR_SUCCESS {
+                Ok(())
+            } else {
+                Err(format!("Failed to write startup entry ({:?})", s))
+            }
+        } else {
+            let _ = RegDeleteValueW(hkey, RUN_VALUE_NAME);
+            Ok(())
+        };
+
+        let _ = RegCloseKey(hkey);
+        res
+    }
+}
 
 /// Shared application state managed by Tauri.
 pub struct AppState {
-    pub config: AppConfig,
+    pub config: Mutex<AppConfig>,
     pub storage: Storage,
     pub monitor: Mutex<Option<MonitorHandle>>,
     pub hook: Mutex<Option<WinVHookHandle>>,
 }
 
 impl AppState {
-    /// Cleanly stops background monitor and Win+V hook threads.
+    /// Cleanly stops background monitor and Win+V hook threads, and saves config.
     pub fn stop_background_services(&self) {
+        if let Ok(cfg) = self.config.lock() {
+            let _ = cfg.save();
+        }
         if let Ok(mut guard) = self.hook.lock() {
             if let Some(handle) = guard.take() {
                 handle.stop();
@@ -43,26 +213,83 @@ impl AppState {
     }
 }
 
-/// Captures the external foreground window, positions the main popup near the cursor
-/// clamped within the active monitor's work area, shows/focuses it, and emits `"popup-shown"`.
+pub fn is_programmatic_bounds_update() -> bool {
+    PROGRAMMATIC_BOUNDS_UPDATE.load(Ordering::SeqCst)
+}
+
+/// Records an updated logical window size in memory (persisted on hide/exit).
+pub fn record_user_resize(app: &AppHandle, logical_w: u32, logical_h: u32) {
+    if is_programmatic_bounds_update() {
+        return;
+    }
+    if logical_w < MIN_WINDOW_WIDTH || logical_h < MIN_WINDOW_HEIGHT {
+        return;
+    }
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(mut cfg) = state.config.lock() {
+            cfg.window_width = logical_w;
+            cfg.window_height = logical_h;
+        }
+    }
+}
+
+/// Records a user-dragged physical window position in memory (persisted on hide/exit).
+pub fn record_user_move(app: &AppHandle, phys_x: i32, phys_y: i32) {
+    if is_programmatic_bounds_update() {
+        return;
+    }
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(mut cfg) = state.config.lock() {
+            cfg.window_x = Some(phys_x);
+            cfg.window_y = Some(phys_y);
+        }
+    }
+}
+
+/// Applies the saved custom size, positions the popup at the user's dragged position
+/// (if set and on a connected monitor) or near the cursor clamped to the work area,
+/// shows/focuses it, and emits `"popup-shown"`.
 pub fn position_and_show_near_cursor(app: &AppHandle) {
-    // Capture the active external target window BEFORE focusing our own overlay.
     paste_engine::capture_current_external_foreground();
 
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
 
+    let (saved_w, saved_h, saved_pos) = app
+        .try_state::<AppState>()
+        .and_then(|s| {
+            s.config.lock().ok().map(|c| {
+                let pos = match (c.window_x, c.window_y) {
+                    (Some(x), Some(y)) => Some((x, y)),
+                    _ => None,
+                };
+                (c.window_width, c.window_height, pos)
+            })
+        })
+        .unwrap_or((DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT, None));
+
+    PROGRAMMATIC_BOUNDS_UPDATE.store(true, Ordering::SeqCst);
+
+    let _ = window.set_size(LogicalSize::new(saved_w as f64, saved_h as f64));
+
     let mut pt = POINT::default();
     let has_cursor = unsafe { GetCursorPos(&mut pt) }.is_ok();
 
-    let (default_w, default_h) = app
-        .try_state::<AppState>()
-        .map(|s| (s.config.window_width as f64, s.config.window_height as f64))
-        .unwrap_or((DEFAULT_POPUP_WIDTH, DEFAULT_POPUP_HEIGHT));
-
     let monitors = window.available_monitors().unwrap_or_default();
-    let active_monitor = if has_cursor {
+
+    let active_monitor = if let Some((sx, sy)) = saved_pos {
+        find_monitor_containing_point(&monitors, sx + 40, sy + 20)
+            .or_else(|| {
+                if has_cursor {
+                    find_monitor_containing_point(&monitors, pt.x, pt.y)
+                } else {
+                    None
+                }
+            })
+            .or_else(|| window.current_monitor().ok().flatten())
+            .or_else(|| window.primary_monitor().ok().flatten())
+    } else if has_cursor {
         find_monitor_containing_point(&monitors, pt.x, pt.y)
             .or_else(|| window.current_monitor().ok().flatten())
             .or_else(|| window.primary_monitor().ok().flatten())
@@ -78,7 +305,10 @@ pub fn position_and_show_near_cursor(app: &AppHandle) {
         let scale = monitor.scale_factor();
         let (win_w, win_h) = match window.outer_size() {
             Ok(size) if size.width > 0 && size.height > 0 => (size.width as i32, size.height as i32),
-            _ => ((default_w * scale).round() as i32, (default_h * scale).round() as i32),
+            _ => (
+                (saved_w as f64 * scale).round() as i32,
+                (saved_h as f64 * scale).round() as i32,
+            ),
         };
 
         let wa = monitor.work_area();
@@ -90,7 +320,9 @@ pub fn position_and_show_near_cursor(app: &AppHandle) {
         let margin = (POPUP_EDGE_MARGIN_PX as f64 * scale).round() as i32;
         let offset = (POPUP_CURSOR_OFFSET_PX as f64 * scale).round() as i32;
 
-        let (desired_x, desired_y) = if has_cursor {
+        let (desired_x, desired_y) = if let Some((sx, sy)) = saved_pos {
+            (sx, sy)
+        } else if has_cursor {
             (pt.x + offset, pt.y + offset)
         } else {
             (
@@ -110,14 +342,51 @@ pub fn position_and_show_near_cursor(app: &AppHandle) {
         let _ = window.set_position(PhysicalPosition::new(clamped_x, clamped_y));
     }
 
+    PROGRAMMATIC_BOUNDS_UPDATE.store(false, Ordering::SeqCst);
+
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
+    POPUP_VISIBLE.store(true, Ordering::SeqCst);
     let _ = window.emit("popup-shown", ());
 }
 
-/// Hides the main popup window and emits `"popup-hidden"`.
+/// Resets saved custom window size & dragged position back to defaults (540x410 near cursor).
+pub fn reset_window_bounds_internal(app: &AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(mut cfg) = state.config.lock() {
+            cfg.window_width = DEFAULT_WINDOW_WIDTH;
+            cfg.window_height = DEFAULT_WINDOW_HEIGHT;
+            cfg.window_x = None;
+            cfg.window_y = None;
+            let _ = cfg.save();
+        }
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        PROGRAMMATIC_BOUNDS_UPDATE.store(true, Ordering::SeqCst);
+        let _ = window.set_size(LogicalSize::new(
+            DEFAULT_WINDOW_WIDTH as f64,
+            DEFAULT_WINDOW_HEIGHT as f64,
+        ));
+        PROGRAMMATIC_BOUNDS_UPDATE.store(false, Ordering::SeqCst);
+        if window.is_visible().unwrap_or(false) {
+            position_and_show_near_cursor(app);
+        }
+    }
+}
+
+/// Hides the main popup window, persists any updated size/position, clears transient
+/// hotkey chord state, and emits `"popup-hidden"`.
 pub fn hide_popup(app: &AppHandle) {
+    hotkey_winv::clear_transient_state();
+    POPUP_VISIBLE.store(false, Ordering::SeqCst);
+
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(cfg) = state.config.lock() {
+            let _ = cfg.save();
+        }
+    }
+
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
         let _ = window.emit("popup-hidden", ());
@@ -312,6 +581,12 @@ pub fn show_window_near_cursor(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn reset_window_bounds(app: AppHandle) -> Result<(), String> {
+    reset_window_bounds_internal(&app);
+    Ok(())
+}
+
+#[tauri::command]
 pub fn get_clip_full_image(state: State<'_, AppState>, id: i64) -> Result<Option<String>, String> {
     state.storage.get_clip_full_image_data_url(id)
 }
@@ -324,4 +599,146 @@ pub fn get_migration_status(state: State<'_, AppState>) -> Result<Option<Migrati
 #[tauri::command]
 pub fn restore_ms_clipboard() -> Result<(), String> {
     ms_migration::restore_ms_clipboard_history_registry()
+}
+
+#[tauri::command]
+pub fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Failed to lock config".to_string())?;
+    Ok(AppSettings {
+        theme: cfg.theme.clone(),
+        dark_mode: cfg.dark_mode,
+        accent_color: cfg.accent_color.clone(),
+        translucency: cfg.translucency,
+        winv_enabled: hotkey_winv::is_hook_enabled(),
+        start_with_windows: cfg.start_with_windows,
+        max_history_items: cfg.max_history_items,
+        image_hover_delay_ms: cfg.image_hover_delay_ms,
+        category_rules: cfg.category_rules.clone(),
+    })
+}
+
+#[tauri::command]
+pub fn update_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: AppSettings,
+) -> Result<AppSettings, String> {
+    let theme = match settings.theme.as_str() {
+        "translucent" | "light" | "dark" => settings.theme.clone(),
+        _ => "translucent".to_string(),
+    };
+    let dark_mode = if theme == "dark" {
+        true
+    } else if theme == "light" {
+        false
+    } else {
+        settings.dark_mode
+    };
+    let translucency = settings.translucency.clamp(15, 96);
+    let accent_color = if settings.accent_color.starts_with('#') && settings.accent_color.len() == 7 {
+        settings.accent_color.clone()
+    } else {
+        "#2563eb".to_string()
+    };
+    let max_history_items = settings.max_history_items.clamp(100, 50_000);
+    let image_hover_delay_ms = settings.image_hover_delay_ms.clamp(500, 15_000);
+
+    let _ = set_startup_registry(settings.start_with_windows);
+    hotkey_winv::set_hook_enabled(settings.winv_enabled);
+
+    let updated = AppSettings {
+        theme: theme.clone(),
+        dark_mode,
+        accent_color: accent_color.clone(),
+        translucency,
+        winv_enabled: settings.winv_enabled,
+        start_with_windows: settings.start_with_windows,
+        max_history_items,
+        image_hover_delay_ms,
+        category_rules: settings.category_rules,
+    };
+
+    {
+        let mut cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Failed to lock config".to_string())?;
+        cfg.theme = updated.theme.clone();
+        cfg.dark_mode = updated.dark_mode;
+        cfg.accent_color = updated.accent_color.clone();
+        cfg.translucency = updated.translucency;
+        cfg.winv_enabled = updated.winv_enabled;
+        cfg.start_with_windows = updated.start_with_windows;
+        cfg.max_history_items = updated.max_history_items;
+        cfg.image_hover_delay_ms = updated.image_hover_delay_ms;
+        cfg.category_rules = updated.category_rules.clone();
+        cfg.save()?;
+    }
+
+    if let Some(window) = app.get_webview_window("main") {
+        apply_backdrop_for_settings(&window, &updated.theme, updated.dark_mode, updated.translucency);
+        let _ = window.emit("settings-updated", &updated);
+    }
+
+    Ok(updated)
+}
+
+#[tauri::command]
+pub fn apply_category_rules_now(app: AppHandle, state: State<'_, AppState>) -> Result<usize, String> {
+    let rules = state
+        .config
+        .lock()
+        .map_err(|_| "Failed to lock config".to_string())?
+        .category_rules
+        .clone();
+    let valid_slugs: std::collections::HashSet<String> = state
+        .storage
+        .list_categories()?
+        .into_iter()
+        .map(|c| c.slug)
+        .collect();
+
+    let clips = state.storage.list_clips(&ClipQuery {
+        search: None,
+        category: None,
+        limit: Some(5000),
+        offset: Some(0),
+    })?;
+
+    let mut updated_count = 0usize;
+    for clip in clips {
+        if let Some(target_slug) = match_category_rule(clip.kind, &clip.content_text, &rules) {
+            if valid_slugs.contains(&target_slug) && clip.category != target_slug {
+                if state
+                    .storage
+                    .set_clip_category(clip.id, &target_slug)
+                    .is_ok()
+                {
+                    updated_count += 1;
+                }
+            }
+        }
+    }
+
+    emit_clipboard_updated(&app);
+    Ok(updated_count)
+}
+
+#[tauri::command]
+pub fn open_data_folder(state: State<'_, AppState>) -> Result<(), String> {
+    let data_dir = state
+        .config
+        .lock()
+        .map_err(|_| "Failed to lock config".to_string())?
+        .data_dir
+        .clone();
+    let _ = std::fs::create_dir_all(&data_dir);
+    std::process::Command::new("explorer.exe")
+        .arg(&data_dir)
+        .spawn()
+        .map_err(|e| format!("Failed to open data folder: {e}"))?;
+    Ok(())
 }

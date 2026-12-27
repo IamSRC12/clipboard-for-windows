@@ -554,6 +554,39 @@ fn read_format_bytes(format: u32, max_bytes: usize) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// CopyQ-compatible Windows clipboard privacy filter.
+/// Skips passwords and sensitive payloads tagged by password managers
+/// or Windows 10/11 Clipboard History / Cloud Clipboard exclusion formats.
+fn is_clipboard_private() -> bool {
+    unsafe {
+        let ignore_fmt = RegisterClipboardFormatW(w!("Clipboard Viewer Ignore"));
+        if ignore_fmt != 0 && IsClipboardFormatAvailable(ignore_fmt).is_ok() {
+            return true;
+        }
+        let exclude_fmt =
+            RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"));
+        if exclude_fmt != 0 && IsClipboardFormatAvailable(exclude_fmt).is_ok() {
+            return true;
+        }
+        for name in [
+            w!("CanIncludeInClipboardHistory"),
+            w!("CanUploadToCloudClipboard"),
+        ] {
+            let fmt = RegisterClipboardFormatW(name);
+            if fmt != 0 {
+                if let Some(bytes) = read_format_bytes(fmt, 16) {
+                    if bytes.len() >= 4
+                        && u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) == 0
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 fn read_current_clipboard(
     thumb_max_w: u32,
     thumb_max_h: u32,
@@ -562,6 +595,10 @@ fn read_current_clipboard(
     source_title: Option<String>,
 ) -> Option<NewClipInput> {
     let _guard = open_clipboard_with_retry().ok()?;
+
+    if is_clipboard_private() {
+        return None;
+    }
 
     // 1. Prefer registered "PNG" format to preserve alpha & avoid lossy/clunky BMP conversion.
     // SAFETY: Static UTF-16 string literal.

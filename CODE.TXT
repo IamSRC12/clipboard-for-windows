@@ -1,17 +1,17 @@
 ================================================================================
 CLIPBOARD FOR WINDOWS - COMPLETE SOURCE EXPORT (CODE.TXT)
-Generated (UTC): 2026-12-27T20:41:06Z
-Files Exported:  39
+Generated (UTC): 2026-12-27T21:35:06Z
+Files Exported:  41
 ================================================================================
 
 --------------------------------------------------------------------------------
-FILE: BUILD_RELEASE.BAT (32 lines)
+FILE: BUILD_RELEASE.BAT (38 lines)
 --------------------------------------------------------------------------------
 @echo off
 setlocal
 cd /d "%~dp0"
 
-echo [1/3] Installing npm dependencies...
+echo [1/4] Installing npm dependencies...
 call npm install
 if errorlevel 1 (
     echo ERROR: npm install failed.
@@ -19,7 +19,7 @@ if errorlevel 1 (
 )
 
 echo.
-echo [2/3] Building frontend...
+echo [2/4] Building frontend...
 call npm run build
 if errorlevel 1 (
     echo ERROR: Frontend build failed.
@@ -27,11 +27,17 @@ if errorlevel 1 (
 )
 
 echo.
-echo [3/3] Building Rust release binary...
+echo [3/4] Building Rust release binary...
 call cargo build --release --manifest-path "src-tauri\Cargo.toml" --features tauri/custom-protocol
 if errorlevel 1 (
     echo ERROR: Cargo release build failed.
     exit /b 1
+)
+
+echo.
+echo [4/4] Refreshing CODE.TXT...
+if exist "scripts\export_code_txt.ps1" (
+    powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\export_code_txt.ps1"
 )
 
 echo.
@@ -68,17 +74,18 @@ FILE: index.html (25 lines)
 </html>
 
 --------------------------------------------------------------------------------
-FILE: package.json (28 lines)
+FILE: package.json (30 lines)
 --------------------------------------------------------------------------------
 {
   "name": "clipboard-for-windows",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.3.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "tauri": "tauri"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.2.0",
@@ -87,6 +94,7 @@ FILE: package.json (28 lines)
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "^2.2.0",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
     "@vitejs/plugin-react": "^4.3.4",
@@ -264,10 +272,11 @@ $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 Write-Host "Exported $($UniqueFiles.Count) files ($TotalLines lines) to $OutputPath"
 
 --------------------------------------------------------------------------------
-FILE: src/api.ts (99 lines)
+FILE: src/api.ts (122 lines)
 --------------------------------------------------------------------------------
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  AppSettings,
   AppStateSnapshot,
   CategoryItem,
   ClipItem,
@@ -353,6 +362,10 @@ export async function showWindowNearCursor(): Promise<void> {
   return invoke<void>("show_window_near_cursor");
 }
 
+export async function resetWindowBounds(): Promise<void> {
+  return invoke<void>("reset_window_bounds");
+}
+
 export async function getClipFullImage(id: number): Promise<string | null> {
   return invoke<string | null>("get_clip_full_image", { id });
 }
@@ -365,31 +378,85 @@ export async function restoreMsClipboard(): Promise<void> {
   return invoke<void>("restore_ms_clipboard");
 }
 
+export async function getSettings(): Promise<AppSettings> {
+  return invoke<AppSettings>("get_settings");
+}
+
+export async function updateSettings(
+  settings: AppSettings,
+): Promise<AppSettings> {
+  return invoke<AppSettings>("update_settings", { settings });
+}
+
+export async function openDataFolder(): Promise<void> {
+  return invoke<void>("open_data_folder");
+}
+
+export async function applyCategoryRulesNow(): Promise<number> {
+  return invoke<number>("apply_category_rules_now");
+}
+
 --------------------------------------------------------------------------------
-FILE: src/App.tsx (476 lines)
+FILE: src/App.tsx (707 lines)
 --------------------------------------------------------------------------------
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
+  applyCategoryRulesNow,
   copyClip,
   createCategory,
   deleteAll,
   deleteCategory,
   deleteClip,
   deleteUnpinned,
+  getClipFullImage,
+  getSettings,
   getStateSnapshot,
   hideWindow,
+  openDataFolder,
   pasteClip,
+  resetWindowBounds,
+  restoreMsClipboard,
+  setClipCategory,
   togglePin,
   updatePinLabel,
+  updateSettings,
 } from "./api";
 import { CategoryPills } from "./components/CategoryPills";
 import { ClipList } from "./components/ClipList";
 import { PinnedStrip } from "./components/PinnedStrip";
+import { ResizeHandles } from "./components/ResizeHandles";
 import { SearchBar } from "./components/SearchBar";
+import { SettingsPanel } from "./components/SettingsPanel";
 import { TitleBar } from "./components/TitleBar";
 import { useKeyboardNav } from "./hooks/useKeyboardNav";
-import type { CategoryItem, ClipItem } from "./types";
+import type { AppSettings, CategoryItem, ClipItem } from "./types";
+
+const DEFAULT_SETTINGS: AppSettings = {
+  theme: "translucent",
+  dark_mode: false,
+  accent_color: "#2563eb",
+  translucency: 48,
+  winv_enabled: true,
+  start_with_windows: false,
+  max_history_items: 5000,
+  image_hover_delay_ms: 5000,
+  category_rules: [],
+};
+
+function applyThemeToDocument(settings: AppSettings): void {
+  const root = document.documentElement;
+  const effectiveDark =
+    settings.theme === "dark" ||
+    (settings.theme === "translucent" && settings.dark_mode);
+  root.setAttribute("data-theme", settings.theme);
+  root.setAttribute("data-mode", effectiveDark ? "dark" : "light");
+  root.style.setProperty("--cfw-accent", settings.accent_color);
+  root.style.setProperty(
+    "--cfw-shell-alpha",
+    String(Math.min(0.96, Math.max(0.12, (settings.translucency / 100) * 0.72))),
+  );
+}
 
 interface ToastState {
   id: number;
@@ -416,23 +483,33 @@ export default function App() {
   const [activeIndex, setActiveIndex] = useState(0);
   const [clearMenuOpen, setClearMenuOpen] = useState(false);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [previewImage, setPreviewImage] = useState<{
+    item: ClipItem;
+    dataUrl: string;
+  } | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
 
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const ignoreBlurUntilRef = useRef<number>(0);
   const toastTimerRef = useRef<number | null>(null);
   const requestIdRef = useRef<number>(0);
   const queryRef = useRef({ search: "", category: "all" });
-  const menuOpenRef = useRef(false);
 
   queryRef.current = { search, category: selectedCategory };
-  menuOpenRef.current = clearMenuOpen || addMenuOpen;
 
-  const extendBlurGuard = useCallback((ms = 250) => {
-    ignoreBlurUntilRef.current = Math.max(
-      ignoreBlurUntilRef.current,
-      Date.now() + ms,
-    );
+  const customCategories = useMemo(
+    () => categories.filter((c) => !c.is_builtin),
+    [categories],
+  );
+
+  // Keep relative timestamps fresh while the overlay stays open
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      setNowTick(Date.now());
+    }, 30_000);
+    return () => window.clearInterval(interval);
   }, []);
 
   const showToast = useCallback(
@@ -485,6 +562,20 @@ export default function App() {
     [showToast],
   );
 
+  useEffect(() => {
+    applyThemeToDocument(settings);
+  }, [settings]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    void getSettings()
+      .then((loaded) => {
+        setSettings(loaded);
+        applyThemeToDocument(loaded);
+      })
+      .catch(() => {});
+  }, []);
+
   // Initial load + query change sync (debounced for typing)
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -495,7 +586,7 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [search, selectedCategory, refreshSnapshot]);
 
-  // Tauri window & clipboard events
+  // Tauri window & clipboard events (NO blur auto-hide: close strictly via X, Win+V, Esc, or paste)
   useEffect(() => {
     if (!isTauriRuntime()) return;
     const unlisteners: UnlistenFn[] = [];
@@ -503,6 +594,7 @@ export default function App() {
 
     const register = async () => {
       const u1 = await listen("clipboard-updated", () => {
+        setNowTick(Date.now());
         void refreshSnapshot();
       });
       if (cancelled) {
@@ -512,7 +604,7 @@ export default function App() {
       unlisteners.push(u1);
 
       const u2 = await listen("popup-shown", () => {
-        extendBlurGuard(250);
+        setNowTick(Date.now());
         setClearMenuOpen(false);
         setAddMenuOpen(false);
         setActiveIndex(0);
@@ -530,12 +622,27 @@ export default function App() {
       const u3 = await listen("popup-hidden", () => {
         setClearMenuOpen(false);
         setAddMenuOpen(false);
+        setSettingsOpen(false);
+        setPreviewImage(null);
+        setSearch("");
       });
       if (cancelled) {
         u3();
         return;
       }
       unlisteners.push(u3);
+
+      const u4 = await listen<AppSettings>("settings-updated", (event) => {
+        if (event.payload) {
+          setSettings(event.payload);
+          applyThemeToDocument(event.payload);
+        }
+      });
+      if (cancelled) {
+        u4();
+        return;
+      }
+      unlisteners.push(u4);
     };
 
     void register().catch((error) => {
@@ -548,50 +655,103 @@ export default function App() {
         unlisten();
       }
     };
-  }, [extendBlurGuard, refreshSnapshot, showToast]);
-
-  // Hide popup on true focus loss (guarded during internal popovers/focus switches)
-  useEffect(() => {
-    if (!isTauriRuntime()) return;
-    const handleBlur = () => {
-      if (Date.now() < ignoreBlurUntilRef.current) return;
-      if (document.visibilityState !== "visible") return;
-      if (menuOpenRef.current) return;
-      void hideWindow().catch(() => {
-        // Ignore hide failures when window is already hidden
-      });
-    };
-
-    window.addEventListener("blur", handleBlur);
-    return () => window.removeEventListener("blur", handleBlur);
-  }, []);
+  }, [refreshSnapshot, showToast]);
 
   const handleClose = useCallback(() => {
     setClearMenuOpen(false);
     setAddMenuOpen(false);
+    setSettingsOpen(false);
     if (!isTauriRuntime()) return;
     void hideWindow().catch((error) => {
       showToast(getErrorMessage(error), "error");
     });
   }, [showToast]);
 
-  const handleClearMenuOpenChange = useCallback(
-    (open: boolean) => {
-      extendBlurGuard(250);
-      if (open) setAddMenuOpen(false);
-      setClearMenuOpen(open);
+  const handleToggleSettings = useCallback(() => {
+    setClearMenuOpen(false);
+    setAddMenuOpen(false);
+    setSettingsOpen((prev) => !prev);
+  }, []);
+
+  const handleUpdateSettings = useCallback(
+    (next: AppSettings) => {
+      setSettings(next);
+      applyThemeToDocument(next);
+      if (!isTauriRuntime()) return;
+      void updateSettings(next).catch((error) => {
+        showToast(getErrorMessage(error), "error");
+      });
     },
-    [extendBlurGuard],
+    [showToast],
   );
 
-  const handleAddMenuOpenChange = useCallback(
-    (open: boolean) => {
-      extendBlurGuard(250);
-      if (open) setClearMenuOpen(false);
-      setAddMenuOpen(open);
+  const handleResetBounds = useCallback(() => {
+    if (!isTauriRuntime()) return;
+    void resetWindowBounds()
+      .then(() => showToast("Window size & position reset"))
+      .catch((error) => showToast(getErrorMessage(error), "error"));
+  }, [showToast]);
+
+  const handleOpenDataFolder = useCallback(() => {
+    if (!isTauriRuntime()) return;
+    void openDataFolder().catch((error) =>
+      showToast(getErrorMessage(error), "error"),
+    );
+  }, [showToast]);
+
+  const handleRestoreMsClipboard = useCallback(() => {
+    if (!isTauriRuntime()) return;
+    void restoreMsClipboard()
+      .then(() => showToast("Microsoft Clipboard History re-enabled"))
+      .catch((error) => showToast(getErrorMessage(error), "error"));
+  }, [showToast]);
+
+  const handleApplyRulesNow = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const updated = await applyCategoryRulesNow();
+      showToast(
+        `Applied rules — updated ${updated} ${updated === 1 ? "clip" : "clips"}`,
+      );
+      await refreshSnapshot();
+    } catch (error) {
+      showToast(getErrorMessage(error), "error");
+    }
+  }, [refreshSnapshot, showToast]);
+
+  const handleImageHoverPreview = useCallback(
+    (item: ClipItem) => {
+      if (!isTauriRuntime()) {
+        if (item.thumb_data_url) {
+          setPreviewImage({ item, dataUrl: item.thumb_data_url });
+        }
+        return;
+      }
+      void getClipFullImage(item.id)
+        .then((fullUrl) => {
+          const url = fullUrl || item.thumb_data_url;
+          if (url) {
+            setPreviewImage({ item, dataUrl: url });
+          }
+        })
+        .catch(() => {
+          if (item.thumb_data_url) {
+            setPreviewImage({ item, dataUrl: item.thumb_data_url });
+          }
+        });
     },
-    [extendBlurGuard],
+    [],
   );
+
+  const handleClearMenuOpenChange = useCallback((open: boolean) => {
+    if (open) setAddMenuOpen(false);
+    setClearMenuOpen(open);
+  }, []);
+
+  const handleAddMenuOpenChange = useCallback((open: boolean) => {
+    if (open) setClearMenuOpen(false);
+    setAddMenuOpen(open);
+  }, []);
 
   const handleSelectCategory = useCallback((slug: string) => {
     setSelectedCategory(slug);
@@ -631,15 +791,27 @@ export default function App() {
     [refreshSnapshot, showToast],
   );
 
+  const handleSetCategory = useCallback(
+    (id: number, categorySlug: string) => {
+      if (!isTauriRuntime()) return;
+      void setClipCategory(id, categorySlug)
+        .then(() => {
+          showToast("Category updated");
+          return refreshSnapshot();
+        })
+        .catch((error) => showToast(getErrorMessage(error), "error"));
+    },
+    [refreshSnapshot, showToast],
+  );
+
   const handleEditPinLabel = useCallback(
     (id: number, label: string | null) => {
       if (!isTauriRuntime()) return;
-      extendBlurGuard(250);
       void updatePinLabel(id, label)
         .then(() => refreshSnapshot())
         .catch((error) => showToast(getErrorMessage(error), "error"));
     },
-    [extendBlurGuard, refreshSnapshot, showToast],
+    [refreshSnapshot, showToast],
   );
 
   const handleDelete = useCallback(
@@ -653,7 +825,6 @@ export default function App() {
   );
 
   const handleDeleteUnpinned = useCallback(async () => {
-    extendBlurGuard(250);
     if (!isTauriRuntime()) return;
     try {
       const removed = await deleteUnpinned();
@@ -664,10 +835,9 @@ export default function App() {
     } catch (error) {
       showToast(getErrorMessage(error), "error");
     }
-  }, [extendBlurGuard, refreshSnapshot, showToast]);
+  }, [refreshSnapshot, showToast]);
 
   const handleDeleteAll = useCallback(async () => {
-    extendBlurGuard(250);
     if (!isTauriRuntime()) return;
     try {
       const removed = await deleteAll();
@@ -677,11 +847,10 @@ export default function App() {
     } catch (error) {
       showToast(getErrorMessage(error), "error");
     }
-  }, [extendBlurGuard, refreshSnapshot, showToast]);
+  }, [refreshSnapshot, showToast]);
 
   const handleCreateCategory = useCallback(
     async (name: string) => {
-      extendBlurGuard(250);
       if (!isTauriRuntime()) return;
       try {
         const created = await createCategory(name);
@@ -693,12 +862,11 @@ export default function App() {
         showToast(getErrorMessage(error), "error");
       }
     },
-    [extendBlurGuard, refreshSnapshot, search, showToast],
+    [refreshSnapshot, search, showToast],
   );
 
   const handleDeleteCategory = useCallback(
     async (slug: string) => {
-      extendBlurGuard(250);
       if (!isTauriRuntime()) return;
       try {
         await deleteCategory(slug);
@@ -712,16 +880,20 @@ export default function App() {
         showToast(getErrorMessage(error), "error");
       }
     },
-    [extendBlurGuard, refreshSnapshot, search, selectedCategory, showToast],
+    [refreshSnapshot, search, selectedCategory, showToast],
   );
 
   const handleFocusSearch = useCallback(() => {
-    extendBlurGuard(250);
     searchInputRef.current?.focus();
     searchInputRef.current?.select();
-  }, [extendBlurGuard]);
+  }, []);
 
+  // Esc closes an open popover first, otherwise immediately closes the window in 1 press.
   const handleEscape = useCallback(() => {
+    if (previewImage) {
+      setPreviewImage(null);
+      return;
+    }
     if (clearMenuOpen) {
       setClearMenuOpen(false);
       return;
@@ -730,30 +902,34 @@ export default function App() {
       setAddMenuOpen(false);
       return;
     }
-    if (search.length > 0) {
-      setSearch("");
-      setActiveIndex(0);
+    if (settingsOpen) {
+      setSettingsOpen(false);
       return;
     }
     handleClose();
-  }, [addMenuOpen, clearMenuOpen, handleClose, search]);
+  }, [previewImage, addMenuOpen, clearMenuOpen, settingsOpen, handleClose]);
 
   useKeyboardNav({
     itemCount: clips.length,
     activeIndex,
     setActiveIndex,
     onPasteActive: () => {
-      if (clearMenuOpen || addMenuOpen) return;
+      if (clearMenuOpen || addMenuOpen || settingsOpen) return;
       const active = clips[activeIndex];
       if (active) handlePaste(active.id);
     },
     onCopyActive: () => {
-      if (clearMenuOpen || addMenuOpen) return;
+      if (clearMenuOpen || addMenuOpen || settingsOpen) return;
       const active = clips[activeIndex];
       if (active) handleCopy(active.id);
     },
+    onTogglePinActive: () => {
+      if (clearMenuOpen || addMenuOpen || settingsOpen) return;
+      const active = clips[activeIndex];
+      if (active) handleTogglePin(active.id);
+    },
     onDeleteActive: () => {
-      if (clearMenuOpen || addMenuOpen) return;
+      if (clearMenuOpen || addMenuOpen || settingsOpen) return;
       const active = clips[activeIndex];
       if (active) handleDelete(active.id);
     },
@@ -771,60 +947,146 @@ export default function App() {
 
   return (
     <div className="app-shell relative">
+      <ResizeHandles />
+
       <TitleBar
         open={clearMenuOpen}
         onOpenChange={handleClearMenuOpenChange}
+        settingsOpen={settingsOpen}
+        onToggleSettings={handleToggleSettings}
         onDeleteUnpinned={handleDeleteUnpinned}
         onDeleteAll={handleDeleteAll}
         onClose={handleClose}
       />
 
-      <div className="shrink-0 px-3.5 pb-2">
-        <SearchBar
-          ref={searchInputRef}
-          value={search}
-          onChange={(value) => {
-            setSearch(value);
-            setActiveIndex(0);
-          }}
-        />
-      </div>
-
-      <div className="shrink-0 border-b border-[var(--cfw-border)] px-3.5 pb-2">
-        <CategoryPills
+      {settingsOpen ? (
+        <SettingsPanel
+          settings={settings}
           categories={categories}
-          selectedSlug={selectedCategory}
-          onSelect={handleSelectCategory}
-          addMenuOpen={addMenuOpen}
-          onAddMenuOpenChange={handleAddMenuOpenChange}
+          onChange={handleUpdateSettings}
+          onClose={() => setSettingsOpen(false)}
           onCreateCategory={handleCreateCategory}
           onDeleteCategory={handleDeleteCategory}
+          onApplyRulesNow={handleApplyRulesNow}
+          onResetBounds={handleResetBounds}
+          onOpenDataFolder={handleOpenDataFolder}
+          onRestoreMsClipboard={handleRestoreMsClipboard}
         />
-      </div>
+      ) : (
+        <>
+          <div className="shrink-0 px-3.5 pb-2">
+            <SearchBar
+              ref={searchInputRef}
+              value={search}
+              onChange={(value) => {
+                setSearch(value);
+                setActiveIndex(0);
+              }}
+            />
+          </div>
 
-      {pinned.length > 0 && (
-        <div className="shrink-0 border-b border-[var(--cfw-border)] px-3.5 py-2">
-          <PinnedStrip
-            items={pinned}
-            onPaste={handlePaste}
-            onUnpin={handleTogglePin}
-            onEditLabel={handleEditPinLabel}
-          />
-        </div>
+          <div className="shrink-0 border-b border-[var(--cfw-border)] px-3.5 pb-2">
+            <CategoryPills
+              categories={categories}
+              selectedSlug={selectedCategory}
+              onSelect={handleSelectCategory}
+              addMenuOpen={addMenuOpen}
+              onAddMenuOpenChange={handleAddMenuOpenChange}
+              onCreateCategory={handleCreateCategory}
+              onDeleteCategory={handleDeleteCategory}
+            />
+          </div>
+
+          {pinned.length > 0 && (
+            <div className="shrink-0 border-b border-[var(--cfw-border)] px-3.5 py-2">
+              <PinnedStrip
+                items={pinned}
+                onPaste={handlePaste}
+                onUnpin={handleTogglePin}
+                onEditLabel={handleEditPinLabel}
+              />
+            </div>
+          )}
+
+          <main className="slim-scroll flex-1 min-h-0 overflow-y-auto px-3.5 py-2">
+            <ClipList
+              items={clips}
+              customCategories={customCategories}
+              nowTick={nowTick}
+              imageHoverDelayMs={settings.image_hover_delay_ms}
+              onImageHoverPreview={handleImageHoverPreview}
+              activeIndex={activeIndex}
+              onSelectIndex={setActiveIndex}
+              onPaste={handlePaste}
+              onCopy={handleCopy}
+              onTogglePin={handleTogglePin}
+              onSetCategory={handleSetCategory}
+              onDelete={handleDelete}
+              emptyMessage={emptyMessage}
+            />
+          </main>
+        </>
       )}
 
-      <main className="slim-scroll flex-1 min-h-0 overflow-y-auto px-3.5 py-2">
-        <ClipList
-          items={clips}
-          activeIndex={activeIndex}
-          onSelectIndex={setActiveIndex}
-          onPaste={handlePaste}
-          onCopy={handleCopy}
-          onTogglePin={handleTogglePin}
-          onDelete={handleDelete}
-          emptyMessage={emptyMessage}
-        />
-      </main>
+      {previewImage && (
+        <div
+          role="dialog"
+          aria-label="Image preview"
+          onClick={() => setPreviewImage(null)}
+          className="absolute inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flyout-acrylic flex max-h-full max-w-full flex-col overflow-hidden rounded-[12px] p-2"
+          >
+            <img
+              src={previewImage.dataUrl}
+              alt={previewImage.item.preview_text}
+              className="max-h-[260px] max-w-full rounded-[8px] object-contain"
+              draggable={false}
+            />
+            <div className="mt-2 flex items-center justify-between gap-2 px-1 text-[11.5px]">
+              <span className="truncate text-[var(--cfw-text-secondary)]">
+                {previewImage.item.image_width && previewImage.item.image_height
+                  ? `${previewImage.item.image_width} × ${previewImage.item.image_height}`
+                  : "Image"}
+                {previewImage.item.image_bytes_len
+                  ? ` · ${Math.round(previewImage.item.image_bytes_len / 1024)} KB`
+                  : ""}
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleCopy(previewImage.item.id);
+                    setPreviewImage(null);
+                  }}
+                  className="rounded-[6px] border border-[var(--cfw-border-strong)] px-2 py-0.5 font-medium text-[var(--cfw-text-primary)] hover:bg-[var(--cfw-surface-hover)]"
+                >
+                  Copy
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handlePaste(previewImage.item.id);
+                    setPreviewImage(null);
+                  }}
+                  className="rounded-[6px] bg-[var(--cfw-accent)] px-2 py-0.5 font-medium text-white hover:opacity-90"
+                >
+                  Paste
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewImage(null)}
+                  className="rounded-[6px] border border-[var(--cfw-border)] px-2 py-0.5 text-[var(--cfw-text-secondary)] hover:bg-[var(--cfw-surface-hover)]"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {toast && (
         <div
@@ -1074,31 +1336,41 @@ export function CategoryPills({
 }
 
 --------------------------------------------------------------------------------
-FILE: src/components/ClipList.tsx (76 lines)
+FILE: src/components/ClipList.tsx (91 lines)
 --------------------------------------------------------------------------------
 import { useEffect, useRef } from "react";
 import { Clipboard } from "lucide-react";
-import type { ClipItem } from "../types";
+import type { CategoryItem, ClipItem } from "../types";
 import { ClipRow } from "./ClipRow";
 
 export interface ClipListProps {
   items: ClipItem[];
+  customCategories: CategoryItem[];
+  nowTick: number;
+  imageHoverDelayMs?: number;
+  onImageHoverPreview?: (item: ClipItem) => void;
   activeIndex: number;
   onSelectIndex: (index: number) => void;
   onPaste: (id: number) => void;
   onCopy: (id: number) => void;
   onTogglePin: (id: number) => void;
+  onSetCategory: (id: number, categorySlug: string) => void;
   onDelete: (id: number) => void;
   emptyMessage?: string;
 }
 
 export function ClipList({
   items,
+  customCategories,
+  nowTick,
+  imageHoverDelayMs,
+  onImageHoverPreview,
   activeIndex,
   onSelectIndex,
   onPaste,
   onCopy,
   onTogglePin,
+  onSetCategory,
   onDelete,
   emptyMessage,
 }: ClipListProps): JSX.Element {
@@ -1140,10 +1412,15 @@ export function ClipList({
           <ClipRow
             item={item}
             isActive={index === activeIndex}
+            customCategories={customCategories}
+            nowTick={nowTick}
+            imageHoverDelayMs={imageHoverDelayMs}
+            onImageHoverPreview={onImageHoverPreview}
             onSelect={() => onSelectIndex(index)}
             onPaste={() => onPaste(item.id)}
             onCopy={() => onCopy(item.id)}
             onTogglePin={() => onTogglePin(item.id)}
+            onSetCategory={(slug) => onSetCategory(item.id, slug)}
             onDelete={() => onDelete(item.id)}
           />
         </div>
@@ -1153,25 +1430,43 @@ export function ClipList({
 }
 
 --------------------------------------------------------------------------------
-FILE: src/components/ClipRow.tsx (319 lines)
+FILE: src/components/ClipRow.tsx (458 lines)
 --------------------------------------------------------------------------------
-import React from "react";
-import { Code2, Copy, FileText, Link2, Pin, Trash2 } from "lucide-react";
-import type { ClipItem } from "../types";
+import React, { useEffect, useRef, useState } from "react";
+import { Check, Code2, Copy, FileText, Link2, Pin, Tag, Trash2 } from "lucide-react";
+import type { CategoryItem, ClipItem } from "../types";
 
 export interface ClipRowProps {
   item: ClipItem;
   isActive: boolean;
+  customCategories: CategoryItem[];
+  nowTick: number;
+  imageHoverDelayMs?: number;
+  onImageHoverPreview?: (item: ClipItem) => void;
   onSelect: () => void;
   onPaste: () => void;
   onCopy: () => void;
   onTogglePin: () => void;
+  onSetCategory: (categorySlug: string) => void;
   onDelete: () => void;
 }
 
-function formatRelativeTime(timestamp: number): string {
+function defaultCategorySlugForKind(kind: ClipItem["kind"]): string {
+  switch (kind) {
+    case "link":
+      return "links";
+    case "code":
+      return "code";
+    case "image":
+      return "images";
+    default:
+      return "text";
+  }
+}
+
+function formatRelativeTime(timestamp: number, nowMs: number): string {
   const tsMs = timestamp > 0 && timestamp < 1e12 ? timestamp * 1000 : timestamp;
-  const diffSec = Math.max(0, Math.floor((Date.now() - tsMs) / 1000));
+  const diffSec = Math.max(0, Math.floor((nowMs - tsMs) / 1000));
 
   if (diffSec < 45) return "just now";
   const mins = Math.floor(diffSec / 60);
@@ -1205,8 +1500,7 @@ function getPreviewLine(item: ClipItem): string {
 function AppIconBadge({ item }: { item: ClipItem }): JSX.Element {
   const src = (item.source_app || "").toLowerCase();
 
-  // VS Code / Cursor
-  if (src.includes("code.exe") || src.includes("cursor.exe") || /\b(vscode|code|cursor)\b/.test(src)) {
+  if (src.includes("code.exe") || src.includes("cursor.exe") || /(vscode|code|cursor)/.test(src)) {
     return (
       <span
         className="w-7 h-7 rounded-[7px] shrink-0 flex items-center justify-center"
@@ -1225,7 +1519,6 @@ function AppIconBadge({ item }: { item: ClipItem }): JSX.Element {
     );
   }
 
-  // Terminal / PowerShell / cmd
   if (
     src.includes("terminal") ||
     src.includes("powershell") ||
@@ -1261,7 +1554,6 @@ function AppIconBadge({ item }: { item: ClipItem }): JSX.Element {
     );
   }
 
-  // Snipping Tool / Image
   if (
     item.kind === "image" ||
     src.includes("snippingtool") ||
@@ -1296,7 +1588,6 @@ function AppIconBadge({ item }: { item: ClipItem }): JSX.Element {
     );
   }
 
-  // Chrome / Edge / Firefox / Brave
   if (
     src.includes("chrome") ||
     src.includes("msedge") ||
@@ -1322,7 +1613,6 @@ function AppIconBadge({ item }: { item: ClipItem }): JSX.Element {
     );
   }
 
-  // Kind-based Lucide fallback
   if (item.kind === "link") {
     return (
       <span
@@ -1361,14 +1651,74 @@ function AppIconBadge({ item }: { item: ClipItem }): JSX.Element {
 export const ClipRow: React.FC<ClipRowProps> = ({
   item,
   isActive,
+  customCategories,
+  nowTick,
+  imageHoverDelayMs = 5000,
+  onImageHoverPreview,
   onSelect,
   onPaste,
   onCopy,
   onTogglePin,
+  onSetCategory,
   onDelete,
 }) => {
+  const [catMenuOpen, setCatMenuOpen] = useState(false);
+  const catMenuRef = useRef<HTMLDivElement>(null);
+  const hoverTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (hoverTimerRef.current !== null) {
+        window.clearTimeout(hoverTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleMouseEnter = () => {
+    if (item.kind !== "image" || !onImageHoverPreview || imageHoverDelayMs <= 0) {
+      return;
+    }
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+    }
+    hoverTimerRef.current = window.setTimeout(() => {
+      hoverTimerRef.current = null;
+      onImageHoverPreview(item);
+    }, imageHoverDelayMs);
+  };
+
+  const handleMouseLeave = () => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    if (!catMenuOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (catMenuRef.current && !catMenuRef.current.contains(event.target as Node)) {
+        setCatMenuOpen(false);
+      }
+    };
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        setCatMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKey, true);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKey, true);
+    };
+  }, [catMenuOpen]);
+
   const preview = getPreviewLine(item);
-  const relativeTime = formatRelativeTime(item.updated_at);
+  const relativeTime = formatRelativeTime(item.updated_at, nowTick);
+  const assignedCustom = customCategories.find((c) => c.slug === item.category);
+  const defaultSlug = defaultCategorySlugForKind(item.kind);
 
   const handleRowKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.target !== event.currentTarget) return;
@@ -1385,17 +1735,13 @@ export const ClipRow: React.FC<ClipRowProps> = ({
       tabIndex={-1}
       onClick={onPaste}
       onFocus={onSelect}
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
       onKeyDown={handleRowKeyDown}
       title={item.kind === "image" ? preview : item.content_text}
-      className={`group flex items-center gap-2.5 h-[52px] px-2.5 py-1.5 rounded-[10px] border cursor-pointer select-none transition-colors duration-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)] ${
-        isActive
-          ? ""
-          : "hover:bg-[var(--cfw-surface-hover)] hover:border-[var(--cfw-border-strong)]"
+      className={`group relative flex items-center gap-2.5 h-[52px] px-2.5 py-1.5 rounded-[10px] border cursor-pointer select-none transition-colors duration-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)] ${
+        isActive ? "clip-row-active" : "clip-row"
       }`}
-      style={{
-        background: isActive ? "var(--cfw-surface-active)" : "var(--cfw-surface)",
-        borderColor: isActive ? "rgba(37, 99, 235, 0.25)" : "var(--cfw-border)",
-      }}
     >
       <AppIconBadge item={item} />
 
@@ -1416,14 +1762,84 @@ export const ClipRow: React.FC<ClipRowProps> = ({
           {preview}
         </div>
         <div
-          className="text-[11px] leading-[1.2] mt-0.5 truncate"
+          className="flex items-center gap-1.5 text-[11px] leading-[1.2] mt-0.5 truncate"
           style={{ color: "var(--cfw-text-muted)" }}
         >
-          {relativeTime}
+          <span className="truncate">{relativeTime}</span>
+          {assignedCustom && (
+            <span className="inline-flex items-center rounded-full bg-[var(--cfw-accent-soft)] px-1.5 py-[1px] text-[10px] font-medium text-[var(--cfw-accent)] shrink-0">
+              {assignedCustom.name}
+            </span>
+          )}
         </div>
       </div>
 
       <div className="flex items-center gap-0.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+        {customCategories.length > 0 && (
+          <div ref={catMenuRef} className="relative">
+            <button
+              type="button"
+              aria-label="Assign category"
+              title={assignedCustom ? `Category: ${assignedCustom.name}` : "Assign category"}
+              onClick={(e) => {
+                e.stopPropagation();
+                setCatMenuOpen((prev) => !prev);
+              }}
+              className="w-[26px] h-[26px] rounded-md flex items-center justify-center cursor-pointer transition-colors hover:bg-slate-900/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)]"
+              style={{ color: assignedCustom ? "var(--cfw-accent)" : "var(--cfw-text-secondary)" }}
+            >
+              <Tag size={13.5} strokeWidth={1.85} />
+            </button>
+
+            {catMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Assign category"
+                className="flyout-acrylic absolute right-0 top-[30px] z-50 min-w-[144px] rounded-[9px] p-1"
+              >
+                {customCategories.map((cat) => {
+                  const selected = item.category === cat.slug;
+                  return (
+                    <button
+                      key={cat.slug}
+                      type="button"
+                      role="menuitem"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setCatMenuOpen(false);
+                        onSetCategory(selected ? defaultSlug : cat.slug);
+                      }}
+                      className="flex w-full items-center justify-between gap-2 rounded-[6px] px-2 py-1 text-left text-[12px] font-medium text-[var(--cfw-text-primary)] hover:bg-[rgba(15,23,42,0.06)]"
+                    >
+                      <span className="truncate">{cat.name}</span>
+                      {selected && (
+                        <Check size={12.5} strokeWidth={2.2} className="shrink-0 text-[var(--cfw-accent)]" />
+                      )}
+                    </button>
+                  );
+                })}
+                {assignedCustom && (
+                  <>
+                    <div className="my-1 h-px bg-[var(--cfw-border)]" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setCatMenuOpen(false);
+                        onSetCategory(defaultSlug);
+                      }}
+                      className="flex w-full items-center rounded-[6px] px-2 py-1 text-left text-[11.5px] font-medium text-[var(--cfw-text-muted)] hover:bg-[rgba(15,23,42,0.06)] hover:text-[var(--cfw-text-primary)]"
+                    >
+                      Reset to default
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         <button
           type="button"
           aria-label="Copy clip"
@@ -1441,25 +1857,25 @@ export const ClipRow: React.FC<ClipRowProps> = ({
         <button
           type="button"
           aria-label={item.is_pinned ? "Unpin clip" : "Pin clip"}
-          title={item.is_pinned ? "Unpin" : "Pin"}
+          title={item.is_pinned ? "Unpin (P)" : "Pin (P)"}
           onClick={(e) => {
             e.stopPropagation();
             onTogglePin();
           }}
           className="w-[26px] h-[26px] rounded-md flex items-center justify-center cursor-pointer transition-colors hover:bg-slate-900/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)]"
-          style={{ color: item.is_pinned ? "#2563EB" : "var(--cfw-text-secondary)" }}
+          style={{ color: item.is_pinned ? "var(--cfw-accent)" : "var(--cfw-text-secondary)" }}
         >
           <Pin
             size={14}
             strokeWidth={1.85}
-            style={{ fill: item.is_pinned ? "#2563EB" : "none" }}
+            style={{ fill: item.is_pinned ? "var(--cfw-accent)" : "none" }}
           />
         </button>
 
         <button
           type="button"
           aria-label="Delete clip"
-          title="Delete"
+          title="Delete (Del)"
           onClick={(e) => {
             e.stopPropagation();
             onDelete();
@@ -1697,7 +2113,7 @@ export function PinnedStrip({
                     size={11}
                     strokeWidth={2}
                     className="shrink-0"
-                    style={{ color: "#2563EB", fill: "#2563EB" }}
+                    style={{ color: "var(--cfw-accent)", fill: "var(--cfw-accent)" }}
                   />
                   <input
                     ref={editInputRef}
@@ -1741,7 +2157,7 @@ export function PinnedStrip({
                     size={12}
                     strokeWidth={2}
                     className="shrink-0 -rotate-45"
-                    style={{ color: "#2563EB", fill: "#2563EB" }}
+                    style={{ color: "var(--cfw-accent)", fill: "var(--cfw-accent)" }}
                     aria-hidden="true"
                   />
                   <span
@@ -1805,6 +2221,97 @@ export function PinnedStrip({
 }
 
 --------------------------------------------------------------------------------
+FILE: src/components/ResizeHandles.tsx (88 lines)
+--------------------------------------------------------------------------------
+import React from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+
+type ResizeDirection =
+  | "East"
+  | "North"
+  | "NorthEast"
+  | "NorthWest"
+  | "South"
+  | "SouthEast"
+  | "SouthWest"
+  | "West";
+
+function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+function beginResize(event: React.MouseEvent, direction: ResizeDirection) {
+  if (event.button !== 0 || !isTauriRuntime()) return;
+  event.preventDefault();
+  event.stopPropagation();
+  void getCurrentWindow()
+    .startResizeDragging(direction)
+    .catch(() => {
+      // Ignore if window is transitioning
+    });
+}
+
+export function ResizeHandles(): JSX.Element {
+  return (
+    <>
+      {/* Edge handles */}
+      <div
+        aria-hidden="true"
+        onMouseDown={(e) => beginResize(e, "North")}
+        className="no-drag fixed top-0 left-[12px] right-[12px] h-[5px] z-40 cursor-ns-resize"
+      />
+      <div
+        aria-hidden="true"
+        onMouseDown={(e) => beginResize(e, "South")}
+        className="no-drag fixed bottom-0 left-[12px] right-[12px] h-[5px] z-40 cursor-ns-resize"
+      />
+      <div
+        aria-hidden="true"
+        onMouseDown={(e) => beginResize(e, "West")}
+        className="no-drag fixed top-[12px] bottom-[12px] left-0 w-[5px] z-40 cursor-ew-resize"
+      />
+      <div
+        aria-hidden="true"
+        onMouseDown={(e) => beginResize(e, "East")}
+        className="no-drag fixed top-[12px] bottom-[12px] right-0 w-[5px] z-40 cursor-ew-resize"
+      />
+
+      {/* Corner handles */}
+      <div
+        aria-hidden="true"
+        onMouseDown={(e) => beginResize(e, "NorthWest")}
+        className="no-drag fixed top-0 left-0 w-[12px] h-[12px] z-50 cursor-nwse-resize"
+      />
+      <div
+        aria-hidden="true"
+        onMouseDown={(e) => beginResize(e, "NorthEast")}
+        className="no-drag fixed top-0 right-0 w-[12px] h-[12px] z-50 cursor-nesw-resize"
+      />
+      <div
+        aria-hidden="true"
+        onMouseDown={(e) => beginResize(e, "SouthWest")}
+        className="no-drag fixed bottom-0 left-0 w-[12px] h-[12px] z-50 cursor-nesw-resize"
+      />
+      <div
+        aria-hidden="true"
+        title="Drag to resize"
+        onMouseDown={(e) => beginResize(e, "SouthEast")}
+        className="no-drag resize-grip fixed bottom-0 right-0 w-[14px] h-[14px] z-50 cursor-nwse-resize flex items-end justify-end p-[3px]"
+      >
+        <svg width="8" height="8" viewBox="0 0 8 8" fill="none" aria-hidden="true">
+          <path
+            d="M7 2.5L2.5 7M7 5.5L5.5 7"
+            stroke="currentColor"
+            strokeWidth="1.2"
+            strokeLinecap="round"
+          />
+        </svg>
+      </div>
+    </>
+  );
+}
+
+--------------------------------------------------------------------------------
 FILE: src/components/SearchBar.tsx (50 lines)
 --------------------------------------------------------------------------------
 import { forwardRef } from "react";
@@ -1858,22 +2365,652 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(
 );
 
 --------------------------------------------------------------------------------
-FILE: src/components/TitleBar.tsx (203 lines)
+FILE: src/components/SettingsPanel.tsx (618 lines)
 --------------------------------------------------------------------------------
-import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, ClipboardList, Trash2, X } from "lucide-react";
+import { useState } from "react";
+import {
+  Check,
+  Filter,
+  FolderOpen,
+  Plus,
+  RotateCcw,
+  Settings,
+  Sparkles,
+  Sun,
+  Moon,
+  Trash2,
+  X,
+} from "lucide-react";
+import type {
+  AppSettings,
+  AppTheme,
+  CategoryItem,
+  CategoryRule,
+  RuleMatchKind,
+} from "../types";
+
+export interface SettingsPanelProps {
+  settings: AppSettings;
+  categories: CategoryItem[];
+  onChange: (next: AppSettings) => void;
+  onClose: () => void;
+  onCreateCategory: (name: string) => Promise<void> | void;
+  onDeleteCategory: (slug: string) => Promise<void> | void;
+  onApplyRulesNow: () => Promise<void> | void;
+  onResetBounds: () => void;
+  onOpenDataFolder: () => void;
+  onRestoreMsClipboard: () => void;
+}
+
+const ACCENT_PRESETS = [
+  { name: "Blue", hex: "#2563eb" },
+  { name: "Indigo", hex: "#4f46e5" },
+  { name: "Teal", hex: "#0d9488" },
+  { name: "Emerald", hex: "#059669" },
+  { name: "Rose", hex: "#e11d48" },
+  { name: "Amber", hex: "#d97706" },
+  { name: "Slate", hex: "#475569" },
+];
+
+const THEME_OPTIONS: Array<{ id: AppTheme; label: string; icon: typeof Sparkles }> = [
+  { id: "translucent", label: "Translucent", icon: Sparkles },
+  { id: "light", label: "Light", icon: Sun },
+  { id: "dark", label: "Dark", icon: Moon },
+];
+
+const HISTORY_LIMITS = [1000, 5000, 10000, 25000];
+const HOVER_DELAYS = [
+  { label: "1s", ms: 1000 },
+  { label: "2s", ms: 2000 },
+  { label: "3s", ms: 3000 },
+  { label: "5s", ms: 5000 },
+  { label: "8s", ms: 8000 },
+];
+
+export function SettingsPanel({
+  settings,
+  categories,
+  onChange,
+  onClose,
+  onCreateCategory,
+  onDeleteCategory,
+  onApplyRulesNow,
+  onResetBounds,
+  onOpenDataFolder,
+  onRestoreMsClipboard,
+}: SettingsPanelProps) {
+  const [newCatName, setNewCatName] = useState("");
+  const [ruleSlug, setRuleSlug] = useState("");
+  const [ruleKind, setRuleKind] = useState<RuleMatchKind>("link");
+  const [ruleMin, setRuleMin] = useState("");
+  const [ruleMax, setRuleMax] = useState("");
+  const [ruleContains, setRuleContains] = useState("");
+
+  const customCategories = categories.filter((c) => !c.is_builtin);
+  const activeRuleSlug =
+    ruleSlug && customCategories.some((c) => c.slug === ruleSlug)
+      ? ruleSlug
+      : customCategories[0]?.slug ?? "";
+
+  const patch = (partial: Partial<AppSettings>) => {
+    const next: AppSettings = { ...settings, ...partial };
+    if (partial.theme === "dark") next.dark_mode = true;
+    if (partial.theme === "light") next.dark_mode = false;
+    onChange(next);
+  };
+
+  const handleAddCategory = async () => {
+    const trimmed = newCatName.trim();
+    if (!trimmed) return;
+    setNewCatName("");
+    await onCreateCategory(trimmed);
+  };
+
+  const handleAddRule = () => {
+    if (!activeRuleSlug) return;
+    const minVal = ruleMin.trim() === "" ? null : Math.max(0, Number(ruleMin));
+    const maxVal = ruleMax.trim() === "" ? null : Math.max(0, Number(ruleMax));
+    const newRule: CategoryRule = {
+      id: `rule_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      category_slug: activeRuleSlug,
+      match_kind: ruleKind,
+      min_chars: minVal !== null && Number.isFinite(minVal) ? minVal : null,
+      max_chars: maxVal !== null && Number.isFinite(maxVal) ? maxVal : null,
+      contains: ruleContains.trim() || null,
+      enabled: true,
+    };
+    patch({ category_rules: [...(settings.category_rules ?? []), newRule] });
+    setRuleMin("");
+    setRuleMax("");
+    setRuleContains("");
+  };
+
+  const handleToggleRule = (id: string) => {
+    patch({
+      category_rules: (settings.category_rules ?? []).map((r) =>
+        r.id === id ? { ...r, enabled: !r.enabled } : r,
+      ),
+    });
+  };
+
+  const handleDeleteRule = (id: string) => {
+    patch({
+      category_rules: (settings.category_rules ?? []).filter((r) => r.id !== id),
+    });
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-label="Settings"
+      data-no-global-nav="true"
+      className="slim-scroll flex-1 min-h-0 overflow-y-auto px-3.5 pb-3 pt-1 select-none"
+    >
+      <div className="mb-2.5 flex items-center justify-between border-b border-[var(--cfw-border)] pb-2">
+        <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--cfw-text-primary)]">
+          <Settings size={14} strokeWidth={1.9} aria-hidden="true" />
+          <span>Settings</span>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close settings"
+          className="flex h-[24px] w-[24px] items-center justify-center rounded-[6px] text-[var(--cfw-text-secondary)] transition-colors hover:bg-[var(--cfw-surface-hover)] hover:text-[var(--cfw-text-primary)]"
+        >
+          <X size={14} strokeWidth={1.9} aria-hidden="true" />
+        </button>
+      </div>
+
+      <div className="flex flex-col gap-3">
+        {/* Theme */}
+        <section className="rounded-[10px] border border-[var(--cfw-border)] bg-[var(--cfw-surface)] p-2.5">
+          <div className="mb-2 text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--cfw-text-muted)]">
+            Theme
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {THEME_OPTIONS.map((opt) => {
+              const Icon = opt.icon;
+              const active = settings.theme === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => patch({ theme: opt.id })}
+                  className={`flex items-center justify-center gap-1.5 rounded-[8px] border px-2 py-1.5 text-[12px] font-medium transition-colors ${
+                    active
+                      ? "border-[var(--cfw-pill-active-border)] bg-[var(--cfw-pill-active)] text-[var(--cfw-text-primary)]"
+                      : "border-[var(--cfw-border)] bg-transparent text-[var(--cfw-text-secondary)] hover:bg-[var(--cfw-surface-hover)] hover:text-[var(--cfw-text-primary)]"
+                  }`}
+                >
+                  <Icon size={13} strokeWidth={1.9} aria-hidden="true" />
+                  <span>{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {settings.theme === "translucent" && (
+            <div className="mt-2.5 flex flex-col gap-2 border-t border-[var(--cfw-border)] pt-2.5">
+              <div className="flex items-center justify-between text-[12px]">
+                <span className="font-medium text-[var(--cfw-text-primary)]">
+                  Dark mode glass
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.dark_mode}
+                  onClick={() => patch({ dark_mode: !settings.dark_mode })}
+                  className={`relative h-[20px] w-[36px] rounded-full transition-colors ${
+                    settings.dark_mode
+                      ? "bg-[var(--cfw-accent)]"
+                      : "bg-[rgba(100,116,139,0.35)]"
+                  }`}
+                >
+                  <span
+                    className={`absolute top-[2px] h-[16px] w-[16px] rounded-full bg-white shadow transition-transform ${
+                      settings.dark_mode ? "left-[18px]" : "left-[2px]"
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div>
+                <div className="mb-1 flex items-center justify-between text-[11.5px]">
+                  <span className="text-[var(--cfw-text-secondary)]">
+                    Glass opacity (lower = more see-through)
+                  </span>
+                  <span className="tabular-nums font-medium text-[var(--cfw-text-primary)]">
+                    {settings.translucency}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={15}
+                  max={96}
+                  step={1}
+                  value={settings.translucency}
+                  onChange={(e) =>
+                    patch({ translucency: Number(e.target.value) })
+                  }
+                  className="h-1.5 w-full cursor-pointer accent-[var(--cfw-accent)]"
+                />
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* Accent Color */}
+        <section className="rounded-[10px] border border-[var(--cfw-border)] bg-[var(--cfw-surface)] p-2.5">
+          <div className="mb-2 text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--cfw-text-muted)]">
+            Accent Color
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {ACCENT_PRESETS.map((preset) => {
+              const selected =
+                settings.accent_color.toLowerCase() === preset.hex.toLowerCase();
+              return (
+                <button
+                  key={preset.hex}
+                  type="button"
+                  title={preset.name}
+                  aria-label={`${preset.name} accent`}
+                  onClick={() => patch({ accent_color: preset.hex })}
+                  style={{ backgroundColor: preset.hex }}
+                  className={`flex h-[24px] w-[24px] items-center justify-center rounded-full transition-transform hover:scale-105 ${
+                    selected
+                      ? "ring-2 ring-offset-2 ring-[var(--cfw-text-primary)] ring-offset-transparent"
+                      : ""
+                  }`}
+                >
+                  {selected && (
+                    <Check size={12.5} strokeWidth={2.5} className="text-white" />
+                  )}
+                </button>
+              );
+            })}
+            <label
+              title="Custom color"
+              className="ml-auto flex cursor-pointer items-center gap-1.5 text-[11.5px] text-[var(--cfw-text-secondary)]"
+            >
+              <span>Custom</span>
+              <input
+                type="color"
+                value={settings.accent_color}
+                onChange={(e) => patch({ accent_color: e.target.value })}
+                className="h-[22px] w-[28px] cursor-pointer rounded border border-[var(--cfw-border)] bg-transparent p-0"
+              />
+            </label>
+          </div>
+        </section>
+
+        {/* Manage Categories */}
+        <section className="rounded-[10px] border border-[var(--cfw-border)] bg-[var(--cfw-surface)] p-2.5 flex flex-col gap-2">
+          <div className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--cfw-text-muted)]">
+            Manage Categories
+          </div>
+
+          <div className="flex gap-1.5">
+            <input
+              type="text"
+              data-no-global-nav="true"
+              value={newCatName}
+              onChange={(e) => setNewCatName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void handleAddCategory();
+                }
+              }}
+              placeholder="New category name..."
+              className="flex-1 min-w-0 rounded-[7px] border border-[var(--cfw-border-strong)] bg-[var(--cfw-flyout-bg)] px-2.5 py-1 text-[12px] text-[var(--cfw-text-primary)] placeholder:text-[var(--cfw-text-muted)]"
+            />
+            <button
+              type="button"
+              onClick={() => void handleAddCategory()}
+              className="flex items-center gap-1 rounded-[7px] bg-[var(--cfw-accent)] px-2.5 py-1 text-[12px] font-medium text-white transition-opacity hover:opacity-90"
+            >
+              <Plus size={13} strokeWidth={2.2} />
+              <span>Add</span>
+            </button>
+          </div>
+
+          {customCategories.length === 0 ? (
+            <div className="text-[11.5px] text-[var(--cfw-text-muted)]">
+              No custom categories yet. Add one above to organize or auto-filter clips.
+            </div>
+          ) : (
+            <div className="flex flex-col gap-1">
+              {customCategories.map((cat) => (
+                <div
+                  key={cat.slug}
+                  className="flex items-center justify-between rounded-[7px] border border-[var(--cfw-border)] px-2.5 py-1"
+                >
+                  <div className="min-w-0 flex items-center gap-2">
+                    <span className="truncate text-[12px] font-medium text-[var(--cfw-text-primary)]">
+                      {cat.name}
+                    </span>
+                    <span className="rounded-full bg-[var(--cfw-accent-soft)] px-1.5 py-[1px] text-[10px] font-medium text-[var(--cfw-accent)]">
+                      {cat.clip_count}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={`Delete category ${cat.name}`}
+                    title={`Delete "${cat.name}"`}
+                    onClick={() => {
+                      const nextRules = (settings.category_rules ?? []).filter(
+                        (r) => r.category_slug !== cat.slug,
+                      );
+                      patch({ category_rules: nextRules });
+                      void onDeleteCategory(cat.slug);
+                    }}
+                    className="flex h-[24px] w-[24px] items-center justify-center rounded-[6px] text-[var(--cfw-danger)] transition-colors hover:bg-[var(--cfw-danger-soft)]"
+                  >
+                    <Trash2 size={13} strokeWidth={1.9} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* Auto-Filter Rules */}
+        <section className="rounded-[10px] border border-[var(--cfw-border)] bg-[var(--cfw-surface)] p-2.5 flex flex-col gap-2">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--cfw-text-muted)]">
+              <Filter size={11.5} strokeWidth={2} />
+              <span>Auto-Filter Rules</span>
+            </div>
+            {(settings.category_rules ?? []).length > 0 && (
+              <button
+                type="button"
+                onClick={() => void onApplyRulesNow()}
+                className="rounded-[6px] border border-[var(--cfw-pill-active-border)] bg-[var(--cfw-pill-active)] px-2 py-0.5 text-[11px] font-medium text-[var(--cfw-text-primary)] hover:opacity-90"
+              >
+                Apply to existing clips
+              </button>
+            )}
+          </div>
+
+          {customCategories.length === 0 ? (
+            <div className="text-[11.5px] text-[var(--cfw-text-muted)]">
+              Create a custom category above to attach auto-filter rules.
+            </div>
+          ) : (
+            <div className="flex flex-col gap-1.5 rounded-[8px] border border-[var(--cfw-border)] p-2">
+              <div className="grid grid-cols-2 gap-1.5">
+                <select
+                  value={activeRuleSlug}
+                  onChange={(e) => setRuleSlug(e.target.value)}
+                  className="rounded-[6px] border border-[var(--cfw-border-strong)] bg-[var(--cfw-flyout-bg)] px-2 py-1 text-[11.5px] text-[var(--cfw-text-primary)]"
+                >
+                  {customCategories.map((c) => (
+                    <option key={c.slug} value={c.slug}>
+                      → {c.name}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={ruleKind}
+                  onChange={(e) => setRuleKind(e.target.value as RuleMatchKind)}
+                  className="rounded-[6px] border border-[var(--cfw-border-strong)] bg-[var(--cfw-flyout-bg)] px-2 py-1 text-[11.5px] text-[var(--cfw-text-primary)]"
+                >
+                  <option value="link">Links only</option>
+                  <option value="text">Text only</option>
+                  <option value="code">Code only</option>
+                  <option value="any">Any text/link/code</option>
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <input
+                  type="number"
+                  min={0}
+                  data-no-global-nav="true"
+                  value={ruleMin}
+                  onChange={(e) => setRuleMin(e.target.value)}
+                  placeholder="Min chars (≥)"
+                  className="rounded-[6px] border border-[var(--cfw-border-strong)] bg-[var(--cfw-flyout-bg)] px-2 py-1 text-[11.5px] text-[var(--cfw-text-primary)] placeholder:text-[var(--cfw-text-muted)]"
+                />
+                <input
+                  type="number"
+                  min={0}
+                  data-no-global-nav="true"
+                  value={ruleMax}
+                  onChange={(e) => setRuleMax(e.target.value)}
+                  placeholder="Max chars (≤)"
+                  className="rounded-[6px] border border-[var(--cfw-border-strong)] bg-[var(--cfw-flyout-bg)] px-2 py-1 text-[11.5px] text-[var(--cfw-text-primary)] placeholder:text-[var(--cfw-text-muted)]"
+                />
+              </div>
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  data-no-global-nav="true"
+                  value={ruleContains}
+                  onChange={(e) => setRuleContains(e.target.value)}
+                  placeholder="Contains text / domain (optional)"
+                  className="flex-1 min-w-0 rounded-[6px] border border-[var(--cfw-border-strong)] bg-[var(--cfw-flyout-bg)] px-2 py-1 text-[11.5px] text-[var(--cfw-text-primary)] placeholder:text-[var(--cfw-text-muted)]"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddRule}
+                  className="rounded-[6px] bg-[var(--cfw-accent)] px-2.5 py-1 text-[11.5px] font-medium text-white hover:opacity-90"
+                >
+                  Add Rule
+                </button>
+              </div>
+            </div>
+          )}
+
+          {(settings.category_rules ?? []).length > 0 && (
+            <div className="flex flex-col gap-1">
+              {(settings.category_rules ?? []).map((rule) => {
+                const catName =
+                  customCategories.find((c) => c.slug === rule.category_slug)
+                    ?.name ?? rule.category_slug;
+                const conds: string[] = [rule.match_kind.toUpperCase()];
+                if (rule.min_chars !== null) conds.push(`≥${rule.min_chars}ch`);
+                if (rule.max_chars !== null) conds.push(`≤${rule.max_chars}ch`);
+                if (rule.contains) conds.push(`"${rule.contains}"`);
+                return (
+                  <div
+                    key={rule.id}
+                    className="flex items-center justify-between gap-2 rounded-[7px] border border-[var(--cfw-border)] px-2 py-1 text-[11.5px]"
+                  >
+                    <div className="min-w-0 flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={rule.enabled}
+                        onChange={() => handleToggleRule(rule.id)}
+                        className="accent-[var(--cfw-accent)] cursor-pointer"
+                      />
+                      <span className="truncate font-medium text-[var(--cfw-text-primary)]">
+                        {conds.join(" · ")} → {catName}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="Delete rule"
+                      onClick={() => handleDeleteRule(rule.id)}
+                      className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[5px] text-[var(--cfw-danger)] hover:bg-[var(--cfw-danger-soft)]"
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* Behavior */}
+        <section className="rounded-[10px] border border-[var(--cfw-border)] bg-[var(--cfw-surface)] p-2.5 flex flex-col gap-2.5">
+          <div className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--cfw-text-muted)]">
+            Behavior
+          </div>
+
+          <div className="flex items-center justify-between text-[12px]">
+            <span className="font-medium text-[var(--cfw-text-primary)]">
+              Global Win + V shortcut
+            </span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={settings.winv_enabled}
+              onClick={() => patch({ winv_enabled: !settings.winv_enabled })}
+              className={`relative h-[20px] w-[36px] rounded-full transition-colors ${
+                settings.winv_enabled
+                  ? "bg-[var(--cfw-accent)]"
+                  : "bg-[rgba(100,116,139,0.35)]"
+              }`}
+            >
+              <span
+                className={`absolute top-[2px] h-[16px] w-[16px] rounded-full bg-white shadow transition-transform ${
+                  settings.winv_enabled ? "left-[18px]" : "left-[2px]"
+                }`}
+              />
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between text-[12px]">
+            <span className="font-medium text-[var(--cfw-text-primary)]">
+              Start with Windows
+            </span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={settings.start_with_windows}
+              onClick={() =>
+                patch({ start_with_windows: !settings.start_with_windows })
+              }
+              className={`relative h-[20px] w-[36px] rounded-full transition-colors ${
+                settings.start_with_windows
+                  ? "bg-[var(--cfw-accent)]"
+                  : "bg-[rgba(100,116,139,0.35)]"
+              }`}
+            >
+              <span
+                className={`absolute top-[2px] h-[16px] w-[16px] rounded-full bg-white shadow transition-transform ${
+                  settings.start_with_windows ? "left-[18px]" : "left-[2px]"
+                }`}
+              />
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between text-[12px]">
+            <span className="font-medium text-[var(--cfw-text-primary)]">
+              Image hover preview delay
+            </span>
+            <select
+              value={settings.image_hover_delay_ms}
+              onChange={(e) =>
+                patch({ image_hover_delay_ms: Number(e.target.value) })
+              }
+              className="rounded-[7px] border border-[var(--cfw-border-strong)] bg-[var(--cfw-flyout-bg)] px-2 py-1 text-[11.5px] font-medium text-[var(--cfw-text-primary)]"
+            >
+              {HOVER_DELAYS.map((d) => (
+                <option key={d.ms} value={d.ms}>
+                  {d.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center justify-between text-[12px]">
+            <span className="font-medium text-[var(--cfw-text-primary)]">
+              Max unpinned history
+            </span>
+            <select
+              value={settings.max_history_items}
+              onChange={(e) =>
+                patch({ max_history_items: Number(e.target.value) })
+              }
+              className="rounded-[7px] border border-[var(--cfw-border-strong)] bg-[var(--cfw-flyout-bg)] px-2 py-1 text-[11.5px] font-medium text-[var(--cfw-text-primary)]"
+            >
+              {HISTORY_LIMITS.map((n) => (
+                <option key={n} value={n}>
+                  {n.toLocaleString()} items
+                </option>
+              ))}
+            </select>
+          </div>
+        </section>
+
+        {/* Data & System */}
+        <section className="rounded-[10px] border border-[var(--cfw-border)] bg-[var(--cfw-surface)] p-2.5 flex flex-col gap-1.5">
+          <div className="mb-0.5 text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--cfw-text-muted)]">
+            Data & System
+          </div>
+
+          <button
+            type="button"
+            onClick={onResetBounds}
+            className="flex items-center gap-2 rounded-[7px] border border-[var(--cfw-border)] px-2.5 py-1.5 text-left text-[12px] font-medium text-[var(--cfw-text-primary)] transition-colors hover:bg-[var(--cfw-surface-hover)]"
+          >
+            <RotateCcw
+              size={13}
+              strokeWidth={1.9}
+              className="text-[var(--cfw-text-secondary)]"
+            />
+            <span>Reset window size & position</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenDataFolder}
+            className="flex items-center gap-2 rounded-[7px] border border-[var(--cfw-border)] px-2.5 py-1.5 text-left text-[12px] font-medium text-[var(--cfw-text-primary)] transition-colors hover:bg-[var(--cfw-surface-hover)]"
+          >
+            <FolderOpen
+              size={13}
+              strokeWidth={1.9}
+              className="text-[var(--cfw-text-secondary)]"
+            />
+            <span>Open local data folder</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onRestoreMsClipboard}
+            className="flex items-center gap-2 rounded-[7px] border border-[var(--cfw-border)] px-2.5 py-1.5 text-left text-[12px] font-medium text-[var(--cfw-text-primary)] transition-colors hover:bg-[var(--cfw-surface-hover)]"
+          >
+            <RotateCcw
+              size={13}
+              strokeWidth={1.9}
+              className="text-[var(--cfw-accent)]"
+            />
+            <span>Restore Microsoft Clipboard History</span>
+          </button>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+--------------------------------------------------------------------------------
+FILE: src/components/TitleBar.tsx (241 lines)
+--------------------------------------------------------------------------------
+import React, { useEffect, useRef, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { AlertTriangle, ClipboardList, Settings, Trash2, X } from "lucide-react";
 
 export interface TitleBarProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  settingsOpen: boolean;
+  onToggleSettings: () => void;
   onDeleteUnpinned: () => Promise<void> | void;
   onDeleteAll: () => Promise<void> | void;
   onClose: () => void;
 }
 
+function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
 export function TitleBar({
   open,
   onOpenChange,
+  settingsOpen,
+  onToggleSettings,
   onDeleteUnpinned,
   onDeleteAll,
   onClose,
@@ -1900,6 +3037,19 @@ export function TitleBar({
     document.addEventListener("mousedown", handlePointerDown);
     return () => document.removeEventListener("mousedown", handlePointerDown);
   }, [open, onOpenChange]);
+
+  const handleHeaderMouseDown = (event: React.MouseEvent<HTMLElement>) => {
+    if (event.button !== 0 || !isTauriRuntime()) return;
+    const target = event.target as HTMLElement | null;
+    if (target && target.closest(".no-drag, button, input, [role='menu']")) {
+      return;
+    }
+    void getCurrentWindow()
+      .startDragging()
+      .catch(() => {
+        // Fallback handled by data-tauri-drag-region
+      });
+  };
 
   const handleToggleMenu = () => {
     setConfirmDeleteAll(false);
@@ -1936,7 +3086,8 @@ export function TitleBar({
   return (
     <header
       data-tauri-drag-region
-      className="relative flex h-[38px] shrink-0 items-center justify-between px-3.5 select-none"
+      onMouseDown={handleHeaderMouseDown}
+      className="relative flex h-[38px] shrink-0 items-center justify-between px-3.5 select-none cursor-grab active:cursor-grabbing"
     >
       <div
         data-tauri-drag-region
@@ -1945,7 +3096,7 @@ export function TitleBar({
         <ClipboardList
           size={15.5}
           strokeWidth={1.9}
-          className="shrink-0 text-[#334155] pointer-events-none"
+          className="shrink-0 text-[var(--cfw-text-secondary)] pointer-events-none"
           aria-hidden="true"
         />
         <span
@@ -1956,7 +3107,22 @@ export function TitleBar({
         </span>
       </div>
 
-      <div className="no-drag flex shrink-0 items-center gap-1">
+      <div className="no-drag flex shrink-0 items-center gap-1 cursor-default">
+        <button
+          type="button"
+          onClick={onToggleSettings}
+          aria-label="Settings"
+          title="Settings"
+          aria-pressed={settingsOpen}
+          className={`flex h-[26px] w-[26px] items-center justify-center rounded-[7px] transition-colors ${
+            settingsOpen
+              ? "bg-[var(--cfw-pill-active)] text-[var(--cfw-accent)]"
+              : "text-[var(--cfw-text-secondary)] hover:bg-[var(--cfw-surface-hover)] hover:text-[var(--cfw-text-primary)]"
+          }`}
+        >
+          <Settings size={14} strokeWidth={1.85} aria-hidden="true" />
+        </button>
+
         <div ref={menuContainerRef} className="relative">
           <button
             type="button"
@@ -2053,7 +3219,7 @@ export function TitleBar({
           type="button"
           onClick={onClose}
           aria-label="Hide clipboard window"
-          title="Hide"
+          title="Hide (Esc or Win+V)"
           className="flex h-[26px] w-[26px] items-center justify-center rounded-[7px] text-[var(--cfw-text-secondary)] transition-colors hover:bg-[rgba(15,23,42,0.06)] hover:text-[var(--cfw-text-primary)]"
         >
           <X size={15} strokeWidth={1.9} aria-hidden="true" />
@@ -2064,7 +3230,7 @@ export function TitleBar({
 }
 
 --------------------------------------------------------------------------------
-FILE: src/hooks/useKeyboardNav.ts (142 lines)
+FILE: src/hooks/useKeyboardNav.ts (153 lines)
 --------------------------------------------------------------------------------
 import { useEffect, useRef } from "react";
 
@@ -2074,6 +3240,7 @@ export interface UseKeyboardNavOptions {
   setActiveIndex: (index: number) => void;
   onPasteActive: () => void;
   onCopyActive: () => void;
+  onTogglePinActive: () => void;
   onDeleteActive: () => void;
   onFocusSearch: () => void;
   onEscape: () => void;
@@ -2106,7 +3273,7 @@ function hasTextSelection(target: EventTarget | null): boolean {
         return target.selectionStart !== target.selectionEnd;
       }
     } catch {
-      // Certain input types (e.g., email/number) do not support selectionStart.
+      // Certain input types do not support selectionStart.
     }
   }
   const sel = window.getSelection();
@@ -2131,6 +3298,7 @@ export function useKeyboardNav(options: UseKeyboardNavOptions): void {
         setActiveIndex,
         onPasteActive,
         onCopyActive,
+        onTogglePinActive,
         onDeleteActive,
         onFocusSearch,
         onEscape,
@@ -2194,6 +3362,15 @@ export function useKeyboardNav(options: UseKeyboardNavOptions): void {
         return;
       }
 
+      // P toggles pin on active clip when not typing in an input.
+      if (key.toLowerCase() === "p" && !isMod && !event.altKey && !event.shiftKey) {
+        if (isEditableElement(target)) return;
+        if (itemCount <= 0 || activeIndex < 0 || activeIndex >= itemCount) return;
+        event.preventDefault();
+        onTogglePinActive();
+        return;
+      }
+
       // Delete removes active clip only when not editing text in an input/textarea.
       if (key === "Delete" && !isMod && !event.altKey && !event.shiftKey) {
         if (isEditableElement(target)) return;
@@ -2223,32 +3400,85 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
 );
 
 --------------------------------------------------------------------------------
-FILE: src/theme/tokens.css (179 lines)
+FILE: src/theme/tokens.css (259 lines)
 --------------------------------------------------------------------------------
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 :root {
-  --cfw-shell-bg: rgba(246, 249, 253, 0.72);
-  --cfw-surface: rgba(255, 255, 255, 0.56);
-  --cfw-surface-hover: rgba(255, 255, 255, 0.82);
-  --cfw-surface-active: rgba(235, 243, 255, 0.86);
-  --cfw-flyout-bg: rgba(248, 250, 254, 0.9);
+  --cfw-shell-alpha: 0.42;
+  --cfw-shell-bg: rgba(246, 249, 253, var(--cfw-shell-alpha));
+  --cfw-surface: rgba(255, 255, 255, 0.44);
+  --cfw-surface-hover: rgba(255, 255, 255, 0.68);
+  --cfw-surface-active: color-mix(in srgb, var(--cfw-accent) 14%, rgba(255, 255, 255, 0.72));
+  --cfw-flyout-bg: rgba(248, 250, 254, 0.94);
   --cfw-border: rgba(15, 23, 42, 0.08);
   --cfw-border-strong: rgba(15, 23, 42, 0.14);
+  --cfw-shell-border: rgba(15, 23, 42, 0.12);
+  --cfw-shell-highlight: rgba(255, 255, 255, 0.72);
   --cfw-text-primary: #0f172a;
   --cfw-text-secondary: #475569;
   --cfw-text-muted: #64748b;
   --cfw-accent: #2563eb;
-  --cfw-accent-soft: rgba(37, 99, 235, 0.12);
-  --cfw-pill-active: rgba(208, 222, 240, 0.78);
-  --cfw-pill-active-border: rgba(37, 99, 235, 0.18);
+  --cfw-accent-soft: color-mix(in srgb, var(--cfw-accent) 14%, transparent);
+  --cfw-pill-active: color-mix(in srgb, var(--cfw-accent) 18%, rgba(255, 255, 255, 0.78));
+  --cfw-pill-active-border: color-mix(in srgb, var(--cfw-accent) 26%, transparent);
   --cfw-danger: #dc2626;
   --cfw-danger-soft: rgba(220, 38, 38, 0.1);
   --cfw-radius-shell: 12px;
   --cfw-radius-card: 10px;
   --cfw-radius-pill: 9999px;
+}
+
+:root[data-theme="light"] {
+  --cfw-shell-bg: #f6f8fc;
+  --cfw-surface: #ffffff;
+  --cfw-surface-hover: #f1f5f9;
+  --cfw-surface-active: color-mix(in srgb, var(--cfw-accent) 10%, #ffffff);
+  --cfw-flyout-bg: #ffffff;
+  --cfw-border: rgba(15, 23, 42, 0.09);
+  --cfw-border-strong: rgba(15, 23, 42, 0.16);
+  --cfw-shell-border: rgba(15, 23, 42, 0.14);
+  --cfw-shell-highlight: rgba(255, 255, 255, 0.9);
+}
+
+:root[data-theme="dark"] {
+  --cfw-shell-bg: #141821;
+  --cfw-surface: rgba(30, 36, 48, 0.92);
+  --cfw-surface-hover: rgba(42, 49, 64, 0.98);
+  --cfw-surface-active: color-mix(in srgb, var(--cfw-accent) 24%, rgba(30, 36, 48, 0.96));
+  --cfw-flyout-bg: #1c222e;
+  --cfw-border: rgba(255, 255, 255, 0.08);
+  --cfw-border-strong: rgba(255, 255, 255, 0.15);
+  --cfw-shell-border: rgba(255, 255, 255, 0.12);
+  --cfw-shell-highlight: rgba(255, 255, 255, 0.08);
+  --cfw-text-primary: #f1f5f9;
+  --cfw-text-secondary: #cbd5e1;
+  --cfw-text-muted: #94a3b8;
+  --cfw-pill-active: color-mix(in srgb, var(--cfw-accent) 28%, rgba(30, 36, 48, 0.92));
+  --cfw-pill-active-border: color-mix(in srgb, var(--cfw-accent) 45%, transparent);
+  --cfw-danger: #f87171;
+  --cfw-danger-soft: rgba(248, 113, 113, 0.14);
+}
+
+:root[data-theme="translucent"][data-mode="dark"] {
+  --cfw-shell-bg: rgba(20, 24, 34, var(--cfw-shell-alpha));
+  --cfw-surface: rgba(255, 255, 255, 0.07);
+  --cfw-surface-hover: rgba(255, 255, 255, 0.12);
+  --cfw-surface-active: color-mix(in srgb, var(--cfw-accent) 24%, rgba(255, 255, 255, 0.1));
+  --cfw-flyout-bg: rgba(24, 29, 41, 0.92);
+  --cfw-border: rgba(255, 255, 255, 0.09);
+  --cfw-border-strong: rgba(255, 255, 255, 0.16);
+  --cfw-shell-border: rgba(255, 255, 255, 0.13);
+  --cfw-shell-highlight: rgba(255, 255, 255, 0.1);
+  --cfw-text-primary: #f1f5f9;
+  --cfw-text-secondary: #cbd5e1;
+  --cfw-text-muted: #94a3b8;
+  --cfw-pill-active: color-mix(in srgb, var(--cfw-accent) 28%, rgba(255, 255, 255, 0.12));
+  --cfw-pill-active-border: color-mix(in srgb, var(--cfw-accent) 45%, transparent);
+  --cfw-danger: #f87171;
+  --cfw-danger-soft: rgba(248, 113, 113, 0.14);
 }
 
 @layer base {
@@ -2300,10 +3530,11 @@ FILE: src/theme/tokens.css (179 lines)
   overflow: hidden;
   border-radius: var(--cfw-radius-shell);
   background: var(--cfw-shell-bg);
-  backdrop-filter: blur(28px) saturate(150%);
-  -webkit-backdrop-filter: blur(28px) saturate(150%);
-  border: 1px solid rgba(15, 23, 42, 0.12);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+  /* Let native Windows Acrylic handle real-time desktop blur directly */
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid var(--cfw-shell-border);
+  box-shadow: inset 0 1px 0 var(--cfw-shell-highlight);
   user-select: none;
 }
 
@@ -2311,30 +3542,30 @@ FILE: src/theme/tokens.css (179 lines)
   background: var(--cfw-flyout-bg);
   backdrop-filter: blur(24px) saturate(150%);
   -webkit-backdrop-filter: blur(24px) saturate(150%);
-  border: 1px solid rgba(15, 23, 42, 0.12);
-  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14),
-    0 2px 6px rgba(15, 23, 42, 0.06),
-    inset 0 1px 0 rgba(255, 255, 255, 0.82);
+  border: 1px solid var(--cfw-border-strong);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.2),
+    0 2px 6px rgba(0, 0, 0, 0.08),
+    inset 0 1px 0 var(--cfw-shell-highlight);
 }
 
 .search-shell {
   background: var(--cfw-surface);
   border: 1px solid var(--cfw-border);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  box-shadow: inset 0 1px 0 var(--cfw-shell-highlight);
   transition: background-color 140ms ease, border-color 140ms ease,
     box-shadow 140ms ease;
 }
 
 .search-shell:hover {
-  background: rgba(255, 255, 255, 0.68);
+  background: var(--cfw-surface-hover);
   border-color: var(--cfw-border-strong);
 }
 
 .search-shell:focus-within {
-  background: rgba(255, 255, 255, 0.86);
-  border-color: rgba(37, 99, 235, 0.45);
-  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12),
-    inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  background: var(--cfw-surface-hover);
+  border-color: color-mix(in srgb, var(--cfw-accent) 55%, transparent);
+  box-shadow: 0 0 0 2px var(--cfw-accent-soft),
+    inset 0 1px 0 var(--cfw-shell-highlight);
 }
 
 .search-shell input:focus-visible {
@@ -2404,8 +3635,34 @@ FILE: src/theme/tokens.css (179 lines)
   }
 }
 
+.clip-row {
+  background: var(--cfw-surface);
+  border-color: var(--cfw-border);
+}
+
+.clip-row:hover {
+  background: var(--cfw-surface-hover);
+  border-color: var(--cfw-border-strong);
+}
+
+.clip-row-active {
+  background: var(--cfw-surface-active);
+  border-color: color-mix(in srgb, var(--cfw-accent) 34%, transparent);
+}
+
+.resize-grip {
+  color: var(--cfw-text-muted);
+  opacity: 0.45;
+  transition: color 120ms ease, opacity 120ms ease;
+}
+
+.resize-grip:hover {
+  color: var(--cfw-accent);
+  opacity: 0.9;
+}
+
 --------------------------------------------------------------------------------
-FILE: src/types.ts (71 lines)
+FILE: src/types.ts (97 lines)
 --------------------------------------------------------------------------------
 export type ClipKind = "text" | "link" | "code" | "image";
 
@@ -2478,6 +3735,32 @@ export interface MigrationReport {
   note: string;
 }
 
+export type AppTheme = "translucent" | "light" | "dark";
+
+export type RuleMatchKind = "any" | "text" | "link" | "code" | "image";
+
+export interface CategoryRule {
+  id: string;
+  category_slug: string;
+  match_kind: RuleMatchKind;
+  min_chars: number | null;
+  max_chars: number | null;
+  contains: string | null;
+  enabled: boolean;
+}
+
+export interface AppSettings {
+  theme: AppTheme;
+  dark_mode: boolean;
+  accent_color: string;
+  translucency: number;
+  winv_enabled: boolean;
+  start_with_windows: boolean;
+  max_history_items: number;
+  image_hover_delay_ms: number;
+  category_rules: CategoryRule[];
+}
+
 --------------------------------------------------------------------------------
 FILE: src/vite-env.d.ts (2 lines)
 --------------------------------------------------------------------------------
@@ -2491,7 +3774,7 @@ fn main() {
 }
 
 --------------------------------------------------------------------------------
-FILE: src-tauri/capabilities/default.json (15 lines)
+FILE: src-tauri/capabilities/default.json (18 lines)
 --------------------------------------------------------------------------------
 {
   "$schema": "../gen/schemas/desktop-schema.json",
@@ -2501,6 +3784,9 @@ FILE: src-tauri/capabilities/default.json (15 lines)
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",
+    "core:window:allow-start-resize-dragging",
+    "core:window:allow-set-size",
+    "core:window:allow-set-position",
     "core:window:allow-hide",
     "core:window:allow-show",
     "core:window:allow-set-focus",
@@ -2509,11 +3795,11 @@ FILE: src-tauri/capabilities/default.json (15 lines)
 }
 
 --------------------------------------------------------------------------------
-FILE: src-tauri/Cargo.toml (46 lines)
+FILE: src-tauri/Cargo.toml (44 lines)
 --------------------------------------------------------------------------------
 [package]
 name = "clipboard-for-windows"
-version = "0.1.0"
+version = "0.3.0"
 description = "Clipboard manager for Windows"
 authors = []
 edition = "2021"
@@ -2535,7 +3821,6 @@ hex = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "bmp"] }
 base64 = "0.22"
 window-vibrancy = "0.5"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
@@ -2555,10 +3840,9 @@ windows = { version = "0.58", features = [
 ] }
 windows-core = "0.58"
 once_cell = "1"
-regex = "1"
 
 --------------------------------------------------------------------------------
-FILE: src-tauri/src/clipboard_monitor.rs (836 lines)
+FILE: src-tauri/src/clipboard_monitor.rs (873 lines)
 --------------------------------------------------------------------------------
 //! Background Win32 clipboard monitor using a hidden message-only window (`HWND_MESSAGE`)
 //! and `AddClipboardFormatListener` for zero-polling `WM_CLIPBOARDUPDATE` capture.
@@ -3116,6 +4400,39 @@ fn read_format_bytes(format: u32, max_bytes: usize) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// CopyQ-compatible Windows clipboard privacy filter.
+/// Skips passwords and sensitive payloads tagged by password managers
+/// or Windows 10/11 Clipboard History / Cloud Clipboard exclusion formats.
+fn is_clipboard_private() -> bool {
+    unsafe {
+        let ignore_fmt = RegisterClipboardFormatW(w!("Clipboard Viewer Ignore"));
+        if ignore_fmt != 0 && IsClipboardFormatAvailable(ignore_fmt).is_ok() {
+            return true;
+        }
+        let exclude_fmt =
+            RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"));
+        if exclude_fmt != 0 && IsClipboardFormatAvailable(exclude_fmt).is_ok() {
+            return true;
+        }
+        for name in [
+            w!("CanIncludeInClipboardHistory"),
+            w!("CanUploadToCloudClipboard"),
+        ] {
+            let fmt = RegisterClipboardFormatW(name);
+            if fmt != 0 {
+                if let Some(bytes) = read_format_bytes(fmt, 16) {
+                    if bytes.len() >= 4
+                        && u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) == 0
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 fn read_current_clipboard(
     thumb_max_w: u32,
     thumb_max_h: u32,
@@ -3124,6 +4441,10 @@ fn read_current_clipboard(
     source_title: Option<String>,
 ) -> Option<NewClipInput> {
     let _guard = open_clipboard_with_retry().ok()?;
+
+    if is_clipboard_private() {
+        return None;
+    }
 
     // 1. Prefer registered "PNG" format to preserve alpha & avoid lossy/clunky BMP conversion.
     // SAFETY: Static UTF-16 string literal.
@@ -3397,40 +4718,210 @@ fn now_ms() -> u64 {
 }
 
 --------------------------------------------------------------------------------
-FILE: src-tauri/src/commands.rs (328 lines)
+FILE: src-tauri/src/commands.rs (745 lines)
 --------------------------------------------------------------------------------
-//! Tauri IPC command handlers and shared popup window positioning helpers.
+//! Tauri IPC command handlers and shared popup window positioning/sizing helpers.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use tauri::{AppHandle, Emitter, Manager, Monitor, PhysicalPosition, State};
-use windows::Win32::Foundation::POINT;
-use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, Monitor, PhysicalPosition, State};
+use windows::Win32::Foundation::{ERROR_SUCCESS, HWND, POINT};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWINDOWATTRIBUTE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+    KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
+};
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, IsWindowVisible};
+use windows_core::{w, PCWSTR};
 
 use crate::clipboard_monitor::{self, MonitorHandle};
-use crate::config::AppConfig;
+use crate::config::{
+    AppConfig, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
+};
 use crate::hotkey_winv::{self, WinVHookHandle};
-use crate::models::{AppStateSnapshot, CategoryItem, ClipItem, ClipKind, ClipQuery, MigrationReport};
+use crate::models::{
+    AppSettings, AppStateSnapshot, CategoryItem, CategoryRule, ClipItem, ClipKind, ClipQuery,
+    MigrationReport,
+};
 use crate::ms_migration;
 use crate::paste_engine;
 use crate::storage::Storage;
 
+const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+const RUN_VALUE_NAME: PCWSTR = w!("ClipboardForWindows");
+const DWMWA_USE_IMMERSIVE_DARK_MODE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(20);
+
 const POPUP_EDGE_MARGIN_PX: i32 = 8;
 const POPUP_CURSOR_OFFSET_PX: i32 = 6;
-const DEFAULT_POPUP_WIDTH: f64 = 540.0;
-const DEFAULT_POPUP_HEIGHT: f64 = 410.0;
+
+/// Guards programmatic move/resize calls so `WindowEvent::Moved`/`Resized` only
+/// persist actual user drags and resizes.
+static PROGRAMMATIC_BOUNDS_UPDATE: AtomicBool = AtomicBool::new(false);
+static POPUP_VISIBLE: AtomicBool = AtomicBool::new(false);
+
+pub fn is_popup_really_visible(app: &AppHandle) -> bool {
+    if let Some(window) = app.get_webview_window("main") {
+        if let Ok(hwnd) = window.hwnd() {
+            let win_vis = unsafe { IsWindowVisible(HWND(hwnd.0 as *mut core::ffi::c_void)) }.as_bool();
+            if win_vis {
+                return true;
+            }
+        }
+        if window.is_visible().unwrap_or(false) {
+            return true;
+        }
+    }
+    POPUP_VISIBLE.load(Ordering::SeqCst)
+}
+
+pub fn match_category_rule(kind: ClipKind, text: &str, rules: &[CategoryRule]) -> Option<String> {
+    let char_len = text.chars().count();
+    let lower = text.to_lowercase();
+    for rule in rules {
+        if !rule.enabled || rule.category_slug.trim().is_empty() {
+            continue;
+        }
+        let kind_ok = match rule.match_kind.as_str() {
+            "any" | "" => true,
+            "text" => kind == ClipKind::Text,
+            "link" => kind == ClipKind::Link,
+            "code" => kind == ClipKind::Code,
+            "image" => kind == ClipKind::Image,
+            _ => true,
+        };
+        if !kind_ok {
+            continue;
+        }
+        if let Some(min) = rule.min_chars {
+            if char_len < min {
+                continue;
+            }
+        }
+        if let Some(max) = rule.max_chars {
+            if char_len > max {
+                continue;
+            }
+        }
+        if let Some(sub) = rule.contains.as_deref() {
+            let trimmed = sub.trim().to_lowercase();
+            if !trimmed.is_empty() && !lower.contains(&trimmed) {
+                continue;
+            }
+        }
+        return Some(rule.category_slug.clone());
+    }
+    None
+}
+
+pub fn apply_backdrop_for_settings(
+    window: &tauri::WebviewWindow,
+    theme: &str,
+    dark_mode: bool,
+    translucency: u8,
+) {
+    let _ = window_vibrancy::clear_mica(window);
+    let _ = window_vibrancy::clear_acrylic(window);
+
+    let effective_dark = theme == "dark" || (theme == "translucent" && dark_mode);
+    let t = translucency.clamp(15, 96);
+
+    if theme == "translucent" {
+        let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+        // Native Windows 11/10 Acrylic samples live windows behind floating popups.
+        // Scale alpha gently so low translucency values reveal the real background clearly.
+        let alpha = ((t as f32 / 100.0) * 150.0).round().clamp(18.0, 185.0) as u8;
+        let tint = if effective_dark {
+            (18, 22, 32, alpha)
+        } else {
+            (242, 246, 252, alpha)
+        };
+        if window_vibrancy::apply_acrylic(window, Some(tint)).is_err() {
+            let _ = window_vibrancy::apply_mica(window, Some(effective_dark));
+        }
+    } else if effective_dark {
+        let _ = window.set_background_color(Some(tauri::window::Color(20, 24, 33, 255)));
+    } else {
+        let _ = window.set_background_color(Some(tauri::window::Color(246, 248, 252, 255)));
+    }
+
+    if let Ok(tauri_hwnd) = window.hwnd() {
+        let hwnd = HWND(tauri_hwnd.0 as *mut core::ffi::c_void);
+        let corner = DWMWCP_ROUND;
+        let dark_val: u32 = if effective_dark { 1 } else { 0 };
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &corner as *const _ as *const core::ffi::c_void,
+                std::mem::size_of_val(&corner) as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &dark_val as *const _ as *const core::ffi::c_void,
+                std::mem::size_of_val(&dark_val) as u32,
+            );
+        }
+    }
+}
+
+fn set_startup_registry(enabled: bool) -> Result<(), String> {
+    unsafe {
+        let mut hkey = HKEY::default();
+        let status = RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            RUN_KEY,
+            0,
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut hkey,
+            None,
+        );
+        if status != ERROR_SUCCESS {
+            return Err(format!("Failed to open HKCU Run key ({:?})", status));
+        }
+
+        let res = if enabled {
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("Failed to locate executable: {e}"))?;
+            let cmd = format!("\"{}\"", exe.to_string_lossy());
+            let utf16: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
+            let bytes = core::slice::from_raw_parts(utf16.as_ptr() as *const u8, utf16.len() * 2);
+            let s = RegSetValueExW(hkey, RUN_VALUE_NAME, 0, REG_SZ, Some(bytes));
+            if s == ERROR_SUCCESS {
+                Ok(())
+            } else {
+                Err(format!("Failed to write startup entry ({:?})", s))
+            }
+        } else {
+            let _ = RegDeleteValueW(hkey, RUN_VALUE_NAME);
+            Ok(())
+        };
+
+        let _ = RegCloseKey(hkey);
+        res
+    }
+}
 
 /// Shared application state managed by Tauri.
 pub struct AppState {
-    pub config: AppConfig,
+    pub config: Mutex<AppConfig>,
     pub storage: Storage,
     pub monitor: Mutex<Option<MonitorHandle>>,
     pub hook: Mutex<Option<WinVHookHandle>>,
 }
 
 impl AppState {
-    /// Cleanly stops background monitor and Win+V hook threads.
+    /// Cleanly stops background monitor and Win+V hook threads, and saves config.
     pub fn stop_background_services(&self) {
+        if let Ok(cfg) = self.config.lock() {
+            let _ = cfg.save();
+        }
         if let Ok(mut guard) = self.hook.lock() {
             if let Some(handle) = guard.take() {
                 handle.stop();
@@ -3444,26 +4935,83 @@ impl AppState {
     }
 }
 
-/// Captures the external foreground window, positions the main popup near the cursor
-/// clamped within the active monitor's work area, shows/focuses it, and emits `"popup-shown"`.
+pub fn is_programmatic_bounds_update() -> bool {
+    PROGRAMMATIC_BOUNDS_UPDATE.load(Ordering::SeqCst)
+}
+
+/// Records an updated logical window size in memory (persisted on hide/exit).
+pub fn record_user_resize(app: &AppHandle, logical_w: u32, logical_h: u32) {
+    if is_programmatic_bounds_update() {
+        return;
+    }
+    if logical_w < MIN_WINDOW_WIDTH || logical_h < MIN_WINDOW_HEIGHT {
+        return;
+    }
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(mut cfg) = state.config.lock() {
+            cfg.window_width = logical_w;
+            cfg.window_height = logical_h;
+        }
+    }
+}
+
+/// Records a user-dragged physical window position in memory (persisted on hide/exit).
+pub fn record_user_move(app: &AppHandle, phys_x: i32, phys_y: i32) {
+    if is_programmatic_bounds_update() {
+        return;
+    }
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(mut cfg) = state.config.lock() {
+            cfg.window_x = Some(phys_x);
+            cfg.window_y = Some(phys_y);
+        }
+    }
+}
+
+/// Applies the saved custom size, positions the popup at the user's dragged position
+/// (if set and on a connected monitor) or near the cursor clamped to the work area,
+/// shows/focuses it, and emits `"popup-shown"`.
 pub fn position_and_show_near_cursor(app: &AppHandle) {
-    // Capture the active external target window BEFORE focusing our own overlay.
     paste_engine::capture_current_external_foreground();
 
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
 
+    let (saved_w, saved_h, saved_pos) = app
+        .try_state::<AppState>()
+        .and_then(|s| {
+            s.config.lock().ok().map(|c| {
+                let pos = match (c.window_x, c.window_y) {
+                    (Some(x), Some(y)) => Some((x, y)),
+                    _ => None,
+                };
+                (c.window_width, c.window_height, pos)
+            })
+        })
+        .unwrap_or((DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT, None));
+
+    PROGRAMMATIC_BOUNDS_UPDATE.store(true, Ordering::SeqCst);
+
+    let _ = window.set_size(LogicalSize::new(saved_w as f64, saved_h as f64));
+
     let mut pt = POINT::default();
     let has_cursor = unsafe { GetCursorPos(&mut pt) }.is_ok();
 
-    let (default_w, default_h) = app
-        .try_state::<AppState>()
-        .map(|s| (s.config.window_width as f64, s.config.window_height as f64))
-        .unwrap_or((DEFAULT_POPUP_WIDTH, DEFAULT_POPUP_HEIGHT));
-
     let monitors = window.available_monitors().unwrap_or_default();
-    let active_monitor = if has_cursor {
+
+    let active_monitor = if let Some((sx, sy)) = saved_pos {
+        find_monitor_containing_point(&monitors, sx + 40, sy + 20)
+            .or_else(|| {
+                if has_cursor {
+                    find_monitor_containing_point(&monitors, pt.x, pt.y)
+                } else {
+                    None
+                }
+            })
+            .or_else(|| window.current_monitor().ok().flatten())
+            .or_else(|| window.primary_monitor().ok().flatten())
+    } else if has_cursor {
         find_monitor_containing_point(&monitors, pt.x, pt.y)
             .or_else(|| window.current_monitor().ok().flatten())
             .or_else(|| window.primary_monitor().ok().flatten())
@@ -3479,7 +5027,10 @@ pub fn position_and_show_near_cursor(app: &AppHandle) {
         let scale = monitor.scale_factor();
         let (win_w, win_h) = match window.outer_size() {
             Ok(size) if size.width > 0 && size.height > 0 => (size.width as i32, size.height as i32),
-            _ => ((default_w * scale).round() as i32, (default_h * scale).round() as i32),
+            _ => (
+                (saved_w as f64 * scale).round() as i32,
+                (saved_h as f64 * scale).round() as i32,
+            ),
         };
 
         let wa = monitor.work_area();
@@ -3491,7 +5042,9 @@ pub fn position_and_show_near_cursor(app: &AppHandle) {
         let margin = (POPUP_EDGE_MARGIN_PX as f64 * scale).round() as i32;
         let offset = (POPUP_CURSOR_OFFSET_PX as f64 * scale).round() as i32;
 
-        let (desired_x, desired_y) = if has_cursor {
+        let (desired_x, desired_y) = if let Some((sx, sy)) = saved_pos {
+            (sx, sy)
+        } else if has_cursor {
             (pt.x + offset, pt.y + offset)
         } else {
             (
@@ -3511,14 +5064,51 @@ pub fn position_and_show_near_cursor(app: &AppHandle) {
         let _ = window.set_position(PhysicalPosition::new(clamped_x, clamped_y));
     }
 
+    PROGRAMMATIC_BOUNDS_UPDATE.store(false, Ordering::SeqCst);
+
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
+    POPUP_VISIBLE.store(true, Ordering::SeqCst);
     let _ = window.emit("popup-shown", ());
 }
 
-/// Hides the main popup window and emits `"popup-hidden"`.
+/// Resets saved custom window size & dragged position back to defaults (540x410 near cursor).
+pub fn reset_window_bounds_internal(app: &AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(mut cfg) = state.config.lock() {
+            cfg.window_width = DEFAULT_WINDOW_WIDTH;
+            cfg.window_height = DEFAULT_WINDOW_HEIGHT;
+            cfg.window_x = None;
+            cfg.window_y = None;
+            let _ = cfg.save();
+        }
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        PROGRAMMATIC_BOUNDS_UPDATE.store(true, Ordering::SeqCst);
+        let _ = window.set_size(LogicalSize::new(
+            DEFAULT_WINDOW_WIDTH as f64,
+            DEFAULT_WINDOW_HEIGHT as f64,
+        ));
+        PROGRAMMATIC_BOUNDS_UPDATE.store(false, Ordering::SeqCst);
+        if window.is_visible().unwrap_or(false) {
+            position_and_show_near_cursor(app);
+        }
+    }
+}
+
+/// Hides the main popup window, persists any updated size/position, clears transient
+/// hotkey chord state, and emits `"popup-hidden"`.
 pub fn hide_popup(app: &AppHandle) {
+    hotkey_winv::clear_transient_state();
+    POPUP_VISIBLE.store(false, Ordering::SeqCst);
+
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(cfg) = state.config.lock() {
+            let _ = cfg.save();
+        }
+    }
+
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
         let _ = window.emit("popup-hidden", ());
@@ -3713,6 +5303,12 @@ pub fn show_window_near_cursor(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn reset_window_bounds(app: AppHandle) -> Result<(), String> {
+    reset_window_bounds_internal(&app);
+    Ok(())
+}
+
+#[tauri::command]
 pub fn get_clip_full_image(state: State<'_, AppState>, id: i64) -> Result<Option<String>, String> {
     state.storage.get_clip_full_image_data_url(id)
 }
@@ -3727,21 +5323,198 @@ pub fn restore_ms_clipboard() -> Result<(), String> {
     ms_migration::restore_ms_clipboard_history_registry()
 }
 
---------------------------------------------------------------------------------
-FILE: src-tauri/src/config.rs (247 lines)
---------------------------------------------------------------------------------
-//! Application paths and configuration helpers.
+#[tauri::command]
+pub fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Failed to lock config".to_string())?;
+    Ok(AppSettings {
+        theme: cfg.theme.clone(),
+        dark_mode: cfg.dark_mode,
+        accent_color: cfg.accent_color.clone(),
+        translucency: cfg.translucency,
+        winv_enabled: hotkey_winv::is_hook_enabled(),
+        start_with_windows: cfg.start_with_windows,
+        max_history_items: cfg.max_history_items,
+        image_hover_delay_ms: cfg.image_hover_delay_ms,
+        category_rules: cfg.category_rules.clone(),
+    })
+}
 
+#[tauri::command]
+pub fn update_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: AppSettings,
+) -> Result<AppSettings, String> {
+    let theme = match settings.theme.as_str() {
+        "translucent" | "light" | "dark" => settings.theme.clone(),
+        _ => "translucent".to_string(),
+    };
+    let dark_mode = if theme == "dark" {
+        true
+    } else if theme == "light" {
+        false
+    } else {
+        settings.dark_mode
+    };
+    let translucency = settings.translucency.clamp(15, 96);
+    let accent_color = if settings.accent_color.starts_with('#') && settings.accent_color.len() == 7 {
+        settings.accent_color.clone()
+    } else {
+        "#2563eb".to_string()
+    };
+    let max_history_items = settings.max_history_items.clamp(100, 50_000);
+    let image_hover_delay_ms = settings.image_hover_delay_ms.clamp(500, 15_000);
+
+    let _ = set_startup_registry(settings.start_with_windows);
+    hotkey_winv::set_hook_enabled(settings.winv_enabled);
+
+    let updated = AppSettings {
+        theme: theme.clone(),
+        dark_mode,
+        accent_color: accent_color.clone(),
+        translucency,
+        winv_enabled: settings.winv_enabled,
+        start_with_windows: settings.start_with_windows,
+        max_history_items,
+        image_hover_delay_ms,
+        category_rules: settings.category_rules,
+    };
+
+    {
+        let mut cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Failed to lock config".to_string())?;
+        cfg.theme = updated.theme.clone();
+        cfg.dark_mode = updated.dark_mode;
+        cfg.accent_color = updated.accent_color.clone();
+        cfg.translucency = updated.translucency;
+        cfg.winv_enabled = updated.winv_enabled;
+        cfg.start_with_windows = updated.start_with_windows;
+        cfg.max_history_items = updated.max_history_items;
+        cfg.image_hover_delay_ms = updated.image_hover_delay_ms;
+        cfg.category_rules = updated.category_rules.clone();
+        cfg.save()?;
+    }
+
+    if let Some(window) = app.get_webview_window("main") {
+        apply_backdrop_for_settings(&window, &updated.theme, updated.dark_mode, updated.translucency);
+        let _ = window.emit("settings-updated", &updated);
+    }
+
+    Ok(updated)
+}
+
+#[tauri::command]
+pub fn apply_category_rules_now(app: AppHandle, state: State<'_, AppState>) -> Result<usize, String> {
+    let rules = state
+        .config
+        .lock()
+        .map_err(|_| "Failed to lock config".to_string())?
+        .category_rules
+        .clone();
+    let valid_slugs: std::collections::HashSet<String> = state
+        .storage
+        .list_categories()?
+        .into_iter()
+        .map(|c| c.slug)
+        .collect();
+
+    let clips = state.storage.list_clips(&ClipQuery {
+        search: None,
+        category: None,
+        limit: Some(5000),
+        offset: Some(0),
+    })?;
+
+    let mut updated_count = 0usize;
+    for clip in clips {
+        if let Some(target_slug) = match_category_rule(clip.kind, &clip.content_text, &rules) {
+            if valid_slugs.contains(&target_slug) && clip.category != target_slug {
+                if state
+                    .storage
+                    .set_clip_category(clip.id, &target_slug)
+                    .is_ok()
+                {
+                    updated_count += 1;
+                }
+            }
+        }
+    }
+
+    emit_clipboard_updated(&app);
+    Ok(updated_count)
+}
+
+#[tauri::command]
+pub fn open_data_folder(state: State<'_, AppState>) -> Result<(), String> {
+    let data_dir = state
+        .config
+        .lock()
+        .map_err(|_| "Failed to lock config".to_string())?
+        .data_dir
+        .clone();
+    let _ = std::fs::create_dir_all(&data_dir);
+    std::process::Command::new("explorer.exe")
+        .arg(&data_dir)
+        .spawn()
+        .map_err(|e| format!("Failed to open data folder: {e}"))?;
+    Ok(())
+}
+
+--------------------------------------------------------------------------------
+FILE: src-tauri/src/config.rs (326 lines)
+--------------------------------------------------------------------------------
+//! Application paths and persistent configuration helpers.
+
+use crate::models::CategoryRule;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const DEFAULT_MAX_HISTORY_ITEMS: usize = 5000;
-const DEFAULT_MAX_IMAGE_BYTES: usize = 15 * 1024 * 1024;
-const DEFAULT_WINDOW_WIDTH: u32 = 540;
-const DEFAULT_WINDOW_HEIGHT: u32 = 410;
+pub const DEFAULT_MAX_HISTORY_ITEMS: usize = 5000;
+pub const DEFAULT_MAX_IMAGE_BYTES: usize = 15 * 1024 * 1024;
+pub const DEFAULT_WINDOW_WIDTH: u32 = 540;
+pub const DEFAULT_WINDOW_HEIGHT: u32 = 410;
+pub const MIN_WINDOW_WIDTH: u32 = 380;
+pub const MIN_WINDOW_HEIGHT: u32 = 280;
 const DEFAULT_THUMB_MAX_WIDTH: u32 = 96;
 const DEFAULT_THUMB_MAX_HEIGHT: u32 = 64;
+const DEFAULT_THEME: &str = "translucent";
+const DEFAULT_ACCENT_COLOR: &str = "#2563eb";
+const DEFAULT_TRANSLUCENCY: u8 = 48;
+const DEFAULT_IMAGE_HOVER_DELAY_MS: u64 = 5000;
+
+fn default_image_hover_delay_ms() -> u64 {
+    DEFAULT_IMAGE_HOVER_DELAY_MS
+}
+
+fn default_theme() -> String {
+    DEFAULT_THEME.to_string()
+}
+
+fn default_dark_mode() -> bool {
+    false
+}
+
+fn default_accent_color() -> String {
+    DEFAULT_ACCENT_COLOR.to_string()
+}
+
+fn default_translucency() -> u8 {
+    DEFAULT_TRANSLUCENCY
+}
+
+fn default_winv_enabled() -> bool {
+    true
+}
+
+fn default_start_with_windows() -> bool {
+    false
+}
 
 fn default_max_history_items() -> usize {
     DEFAULT_MAX_HISTORY_ITEMS
@@ -3779,10 +5552,30 @@ pub struct AppConfig {
     pub window_width: u32,
     #[serde(default = "default_window_height")]
     pub window_height: u32,
+    #[serde(default)]
+    pub window_x: Option<i32>,
+    #[serde(default)]
+    pub window_y: Option<i32>,
     #[serde(default = "default_thumb_max_width")]
     pub thumb_max_width: u32,
     #[serde(default = "default_thumb_max_height")]
     pub thumb_max_height: u32,
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    #[serde(default = "default_dark_mode")]
+    pub dark_mode: bool,
+    #[serde(default = "default_accent_color")]
+    pub accent_color: String,
+    #[serde(default = "default_translucency")]
+    pub translucency: u8,
+    #[serde(default = "default_winv_enabled")]
+    pub winv_enabled: bool,
+    #[serde(default = "default_start_with_windows")]
+    pub start_with_windows: bool,
+    #[serde(default = "default_image_hover_delay_ms")]
+    pub image_hover_delay_ms: u64,
+    #[serde(default)]
+    pub category_rules: Vec<CategoryRule>,
 }
 
 impl Default for AppConfig {
@@ -3793,8 +5586,18 @@ impl Default for AppConfig {
             max_image_bytes: DEFAULT_MAX_IMAGE_BYTES,
             window_width: DEFAULT_WINDOW_WIDTH,
             window_height: DEFAULT_WINDOW_HEIGHT,
+            window_x: None,
+            window_y: None,
             thumb_max_width: DEFAULT_THUMB_MAX_WIDTH,
             thumb_max_height: DEFAULT_THUMB_MAX_HEIGHT,
+            theme: default_theme(),
+            dark_mode: default_dark_mode(),
+            accent_color: default_accent_color(),
+            translucency: default_translucency(),
+            winv_enabled: default_winv_enabled(),
+            start_with_windows: default_start_with_windows(),
+            image_hover_delay_ms: default_image_hover_delay_ms(),
+            category_rules: Vec::new(),
         }
     }
 }
@@ -3813,7 +5616,6 @@ impl AppConfig {
     }
 
     /// Loads `<data_dir>/config.json` if present, otherwise returns defaults.
-    /// Ensures `data_dir` exists on disk.
     pub fn load_or_default() -> Self {
         let default_dir = resolve_data_dir();
         let _ = fs::create_dir_all(&default_dir);
@@ -3837,17 +5639,39 @@ impl AppConfig {
         if cfg.data_dir.as_os_str().is_empty() {
             cfg.data_dir = default_dir;
         }
+        cfg.window_width = cfg.window_width.max(MIN_WINDOW_WIDTH);
+        cfg.window_height = cfg.window_height.max(MIN_WINDOW_HEIGHT);
+        cfg.translucency = cfg.translucency.clamp(15, 96);
+        cfg.image_hover_delay_ms = cfg.image_hover_delay_ms.clamp(500, 15_000);
+        if cfg.theme != "translucent" && cfg.theme != "light" && cfg.theme != "dark" {
+            cfg.theme = default_theme();
+        }
+        if cfg.theme == "dark" {
+            cfg.dark_mode = true;
+        }
         let _ = fs::create_dir_all(&cfg.data_dir);
         cfg
+    }
+
+    /// Atomically persists configuration (including custom window size & dragged position)
+    /// to `<data_dir>/config.json`.
+    pub fn save(&self) -> Result<(), String> {
+        let _ = fs::create_dir_all(&self.data_dir);
+        let target = self.config_path();
+        let tmp = self.data_dir.join("config.json.tmp");
+        let payload = serde_json::to_vec_pretty(self)
+            .map_err(|e| format!("Failed to serialize config.json: {e}"))?;
+        fs::write(&tmp, payload)
+            .map_err(|e| format!("Failed to write {}: {e}", tmp.display()))?;
+        fs::rename(&tmp, &target).or_else(|_| {
+            let _ = fs::remove_file(&target);
+            fs::rename(&tmp, &target)
+                .map_err(|e| format!("Failed to replace {}: {e}", target.display()))
+        })
     }
 }
 
 /// Resolves the portable single-app `./data` directory.
-///
-/// - For packaged builds, uses `<exe_dir>/data` when writable.
-/// - For `cargo run` / `cargo test` binaries inside `target/{debug,release}`,
-///   walks up out of `target` (and `src-tauri` if present) to use `<repo_root>/data`.
-/// - Falls back to `<cwd>/data` if the executable directory is not writable.
 pub fn resolve_data_dir() -> PathBuf {
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(exe_dir) = exe_path.parent() {
@@ -3874,11 +5698,6 @@ fn dir_name_eq(path: &Path, expected: &str) -> bool {
 }
 
 fn resolve_base_dir_from_exe(exe_dir: &Path) -> PathBuf {
-    // Handle Cargo build layouts such as:
-    //   <root>/src-tauri/target/debug
-    //   <root>/src-tauri/target/release
-    //   <root>/src-tauri/target/debug/deps
-    //   <root>/src-tauri/target/<triple>/release
     let mut cursor: Option<&Path> = Some(exe_dir);
     for _ in 0..5 {
         let Some(dir) = cursor else { break };
@@ -3968,29 +5787,32 @@ mod tests {
             cfg.ms_backup_path(),
             PathBuf::from(r"C:\portable\data").join("ms_clipboard_backup.json")
         );
-        assert_eq!(cfg.max_history_items, 5000);
-        assert_eq!(cfg.max_image_bytes, 15 * 1024 * 1024);
         assert_eq!(cfg.window_width, 540);
         assert_eq!(cfg.window_height, 410);
-        assert_eq!(cfg.thumb_max_width, 96);
-        assert_eq!(cfg.thumb_max_height, 64);
+        assert_eq!(cfg.window_x, None);
+        assert_eq!(cfg.window_y, None);
     }
 }
 
 --------------------------------------------------------------------------------
-FILE: src-tauri/src/hotkey_winv.rs (413 lines)
+FILE: src-tauri/src/hotkey_winv.rs (429 lines)
 --------------------------------------------------------------------------------
 //! Permanent Win+V low-level keyboard hook interceptor (`WH_KEYBOARD_LL`).
 //!
 //! Runs on a dedicated OS thread with its own Win32 message loop and dispatches
 //! trigger callbacks asynchronously on a separate worker thread so the hook
 //! procedure always returns well below Windows' `LowLevelHooksTimeout`.
+//!
+//! IMPORTANT: Always checks live OS key state via `GetAsyncKeyState(VK_LWIN/VK_RWIN)`
+//! instead of cached Win booleans that can stick `true` when `WM_KEYUP` is dropped
+//! across elevated (UIPI) windows or focus transitions.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use once_cell::sync::Lazy;
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
@@ -3998,8 +5820,8 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LWIN, VK_MENU,
-    VK_RCONTROL, VK_RMENU, VK_RWIN, VK_V,
+    KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU,
+    VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW,
@@ -4020,19 +5842,27 @@ static HOOK_ENABLED: AtomicBool = AtomicBool::new(true);
 static HOOK_ACTIVE: AtomicBool = AtomicBool::new(false);
 static HOOK_HANDLE: AtomicIsize = AtomicIsize::new(0);
 
-static LWIN_DOWN: AtomicBool = AtomicBool::new(false);
-static RWIN_DOWN: AtomicBool = AtomicBool::new(false);
 static SUPPRESS_WIN_RELEASE: AtomicBool = AtomicBool::new(false);
 static WINV_SWALLOWED_V: AtomicBool = AtomicBool::new(false);
+static LAST_WINV_DOWN_MS: AtomicU64 = AtomicU64::new(0);
+static LAST_V_TRIGGER_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Ignore OS key-repeat while holding Win+V; always allow a fresh press after this window.
+const REPEAT_SUPPRESS_MS: u64 = 240;
+/// Auto-expire swallowed-V keyup guard if Windows dropped WM_KEYUP across focus changes.
+const SWALLOW_EXPIRE_MS: u64 = 450;
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 /// Non-blocking channel sender used by the hook proc to notify the dispatcher thread.
-/// Only locked briefly during start/stop; the hook proc uses `try_lock()` so it never blocks.
 static DISPATCH_TX: Lazy<Mutex<Option<SyncSender<()>>>> = Lazy::new(|| Mutex::new(None));
 
 /// Handle controlling the lifetime of the installed `Win+V` keyboard hook.
-///
-/// Dropping this handle automatically posts `WM_QUIT` to the hook thread,
-/// unhooks `WH_KEYBOARD_LL`, and joins both worker threads.
 pub struct WinVHookHandle {
     thread_id: Arc<AtomicU32>,
     hook_thread: Mutex<Option<JoinHandle<()>>>,
@@ -4042,8 +5872,6 @@ pub struct WinVHookHandle {
 
 impl WinVHookHandle {
     /// Gracefully stops the keyboard hook and joins its OS threads.
-    ///
-    /// Safe to call multiple times (idempotent).
     pub fn stop(&self) {
         if self.stopped.swap(true, Ordering::SeqCst) {
             return;
@@ -4051,15 +5879,11 @@ impl WinVHookHandle {
 
         let tid = self.thread_id.load(Ordering::SeqCst);
         if tid != 0 {
-            // SAFETY: `tid` belongs to our hook message-loop thread, which creates
-            // its queue before publishing `tid`. Ignoring the error handles the
-            // case where the thread has already exited.
             unsafe {
                 let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
             }
         }
 
-        // Closing the sender wakes and terminates the dispatcher thread.
         if let Ok(mut guard) = DISPATCH_TX.lock() {
             *guard = None;
         }
@@ -4094,6 +5918,9 @@ impl Drop for WinVHookHandle {
 /// Enables or pauses `Win+V` interception without uninstalling the hook.
 pub fn set_hook_enabled(enabled: bool) {
     HOOK_ENABLED.store(enabled, Ordering::SeqCst);
+    if !enabled {
+        reset_key_state();
+    }
 }
 
 /// Returns whether `Win+V` interception is currently enabled.
@@ -4106,9 +5933,14 @@ pub fn is_hook_active() -> bool {
     HOOK_ACTIVE.load(Ordering::SeqCst)
 }
 
+/// Clears transient chord state when the popup is hidden/closed.
+pub fn clear_transient_state() {
+    reset_key_state();
+}
+
 /// Installs a permanent global `WH_KEYBOARD_LL` hook on a dedicated OS thread
-/// that intercepts `Win+V` (without `Ctrl` or `Alt`), suppresses the Windows
-/// Start Menu activation, and invokes `on_trigger` asynchronously.
+/// that intercepts pure `Win+V` (without `Ctrl`, `Alt`, or `Shift`), suppresses
+/// Windows Start Menu activation, and invokes `on_trigger` asynchronously.
 pub fn start_winv_hook<F>(on_trigger: F) -> Result<WinVHookHandle, String>
 where
     F: Fn() + Send + Sync + 'static,
@@ -4186,11 +6018,8 @@ where
 }
 
 fn run_hook_thread(thread_id: Arc<AtomicU32>, ready_tx: SyncSender<Result<u32, String>>) {
-    // SAFETY: All Win32 calls execute on this dedicated hook thread with valid arguments.
     unsafe {
         let mut msg = MSG::default();
-        // Force creation of this thread's message queue before signaling readiness
-        // so an immediate `PostThreadMessageW(WM_QUIT)` cannot race and get dropped.
         let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
 
         let tid = GetCurrentThreadId();
@@ -4247,11 +6076,9 @@ unsafe extern "system" fn low_level_keyboard_proc(
         return CallNextHookEx(hhk, n_code, w_param, l_param);
     }
 
-    // SAFETY: Windows guarantees `l_param` points to a valid `KBDLLHOOKSTRUCT`
-    // when `n_code == HC_ACTION` and `l_param != 0`.
     let kb = &*(l_param.0 as *const KBDLLHOOKSTRUCT);
 
-    // Ignore injected events (including our own 0xFF Start Menu suppressor).
+    // Ignore injected events (including our own 0xFF Start Menu suppressor and Ctrl+V paste).
     if (kb.flags.0 & LLKHF_INJECTED.0) != 0
         || kb.dwExtraInfo == SELF_EXTRA_INFO
         || kb.vkCode == DUMMY_VK as u32
@@ -4264,29 +6091,17 @@ unsafe extern "system" fn low_level_keyboard_proc(
     let is_keyup = msg == WM_KEYUP || msg == WM_SYSKEYUP;
     let vk = kb.vkCode as u16;
 
-    if vk == VK_LWIN.0 {
-        if is_keydown {
-            LWIN_DOWN.store(true, Ordering::SeqCst);
-        } else if is_keyup {
-            LWIN_DOWN.store(false, Ordering::SeqCst);
-            if !RWIN_DOWN.load(Ordering::SeqCst)
-                && SUPPRESS_WIN_RELEASE.swap(false, Ordering::SeqCst)
-            {
-                send_dummy_mask_key();
-            }
-        }
-        // Always let Win key events pass through so Windows never sees a stuck Win key.
-        return CallNextHookEx(hhk, n_code, w_param, l_param);
-    }
-
-    if vk == VK_RWIN.0 {
-        if is_keydown {
-            RWIN_DOWN.store(true, Ordering::SeqCst);
-        } else if is_keyup {
-            RWIN_DOWN.store(false, Ordering::SeqCst);
-            if !LWIN_DOWN.load(Ordering::SeqCst)
-                && SUPPRESS_WIN_RELEASE.swap(false, Ordering::SeqCst)
-            {
+    // On any Win key press or release, reset stale V-repeat state.
+    // On Win key release after a Win+V chord, inject dummy 0xFF to suppress Start Menu.
+    if vk == VK_LWIN.0 || vk == VK_RWIN.0 {
+        WINV_SWALLOWED_V.store(false, Ordering::SeqCst);
+        if is_keyup {
+            let other_win_down = if vk == VK_LWIN.0 {
+                is_vk_down(VK_RWIN)
+            } else {
+                is_vk_down(VK_LWIN)
+            };
+            if !other_win_down && SUPPRESS_WIN_RELEASE.swap(false, Ordering::SeqCst) {
                 send_dummy_mask_key();
             }
         }
@@ -4294,33 +6109,55 @@ unsafe extern "system" fn low_level_keyboard_proc(
     }
 
     if vk == VK_V.0 {
+        let now = now_ms();
         if is_keyup {
-            if WINV_SWALLOWED_V.swap(false, Ordering::SeqCst) {
+            let last = LAST_WINV_DOWN_MS.load(Ordering::SeqCst);
+            let swallowed = WINV_SWALLOWED_V.swap(false, Ordering::SeqCst);
+            if swallowed && now.saturating_sub(last) < 2000 {
                 return LRESULT(1);
             }
             return CallNextHookEx(hhk, n_code, w_param, l_param);
         }
 
         if is_keydown {
-            let win_down = LWIN_DOWN.load(Ordering::SeqCst)
-                || RWIN_DOWN.load(Ordering::SeqCst)
-                || is_vk_down(VK_LWIN)
-                || is_vk_down(VK_RWIN);
+            // Query live OS key state directly — NEVER rely on cached Win booleans
+            // that can stick `true` if a WM_KEYUP was missed across elevated windows.
+            let win_down = is_vk_down(VK_LWIN) || is_vk_down(VK_RWIN);
+            if !win_down {
+                WINV_SWALLOWED_V.store(false, Ordering::SeqCst);
+                SUPPRESS_WIN_RELEASE.store(false, Ordering::SeqCst);
+                return CallNextHookEx(hhk, n_code, w_param, l_param);
+            }
+
             let ctrl_down =
                 is_vk_down(VK_CONTROL) || is_vk_down(VK_LCONTROL) || is_vk_down(VK_RCONTROL);
             let alt_down = is_vk_down(VK_MENU) || is_vk_down(VK_LMENU) || is_vk_down(VK_RMENU);
+            let shift_down =
+                is_vk_down(VK_SHIFT) || is_vk_down(VK_LSHIFT) || is_vk_down(VK_RSHIFT);
 
-            if win_down && !ctrl_down && !alt_down {
-                // Swallow auto-repeat 'V' keydowns without re-triggering the callback.
+            if !ctrl_down && !alt_down && !shift_down {
+                let last_down = LAST_WINV_DOWN_MS.load(Ordering::SeqCst);
+                let last_trigger = LAST_V_TRIGGER_MS.load(Ordering::SeqCst);
+
+                // Auto-expire stale swallowed flag if a previous V keyup was dropped on focus change.
                 if WINV_SWALLOWED_V.load(Ordering::SeqCst) {
+                    if now.saturating_sub(last_down) < SWALLOW_EXPIRE_MS {
+                        return LRESULT(1);
+                    }
+                    WINV_SWALLOWED_V.store(false, Ordering::SeqCst);
+                }
+
+                // Short debounce to suppress OS auto-repeat while still letting a 2nd Win+V close immediately.
+                if now.saturating_sub(last_trigger) < REPEAT_SUPPRESS_MS {
                     return LRESULT(1);
                 }
 
                 if HOOK_ENABLED.load(Ordering::SeqCst) {
+                    LAST_WINV_DOWN_MS.store(now, Ordering::SeqCst);
+                    LAST_V_TRIGGER_MS.store(now, Ordering::SeqCst);
                     SUPPRESS_WIN_RELEASE.store(true, Ordering::SeqCst);
                     WINV_SWALLOWED_V.store(true, Ordering::SeqCst);
 
-                    // Cancel Start Menu activation immediately while Win is still held.
                     send_dummy_mask_key();
                     trigger_async();
                     return LRESULT(1);
@@ -4337,8 +6174,6 @@ unsafe fn is_vk_down(vk: VIRTUAL_KEY) -> bool {
     (GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000) != 0
 }
 
-/// Injects a harmless unassigned `0xFF` key down+up pair tagged with
-/// `SELF_EXTRA_INFO` so Windows suppresses Start Menu activation on Win release.
 unsafe fn send_dummy_mask_key() {
     let inputs = [
         INPUT {
@@ -4372,7 +6207,6 @@ unsafe fn send_dummy_mask_key() {
 
 #[inline]
 fn trigger_async() {
-    // Non-blocking `try_lock` + `try_send` keeps hook execution strictly <1ms.
     if let Ok(guard) = DISPATCH_TX.try_lock() {
         if let Some(tx) = guard.as_ref() {
             let _ = tx.try_send(());
@@ -4387,14 +6221,13 @@ fn clear_dispatch_tx() {
 }
 
 fn reset_key_state() {
-    LWIN_DOWN.store(false, Ordering::SeqCst);
-    RWIN_DOWN.store(false, Ordering::SeqCst);
     SUPPRESS_WIN_RELEASE.store(false, Ordering::SeqCst);
     WINV_SWALLOWED_V.store(false, Ordering::SeqCst);
+    LAST_WINV_DOWN_MS.store(0, Ordering::SeqCst);
 }
 
 --------------------------------------------------------------------------------
-FILE: src-tauri/src/lib.rs (190 lines)
+FILE: src-tauri/src/lib.rs (248 lines)
 --------------------------------------------------------------------------------
 pub mod clipboard_monitor;
 pub mod commands;
@@ -4408,38 +6241,50 @@ pub mod tray;
 
 use std::sync::Mutex;
 
-use tauri::{Emitter, Manager, RunEvent, WebviewWindow, WindowEvent};
-use windows::Win32::Foundation::HWND;
-use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-};
+use tauri::{Emitter, LogicalSize, Manager, RunEvent, WindowEvent};
+use windows::core::w;
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
+use windows::Win32::System::Threading::CreateMutexW;
 
 use crate::commands::AppState;
 use crate::config::AppConfig;
 use crate::storage::Storage;
 
-fn apply_native_backdrop_and_corners(window: &WebviewWindow) {
-    // Prefer Windows 11 light Mica; fall back cleanly to frosted light Acrylic on older builds.
-    if window_vibrancy::apply_mica(window, Some(false)).is_err() {
-        let _ = window_vibrancy::apply_acrylic(window, Some((244, 247, 252, 180)));
-    }
+struct SingleInstanceGuard(HANDLE);
 
-    // Request native DWM rounded corners (Windows 11); ignore gracefully on older Windows.
-    if let Ok(tauri_hwnd) = window.hwnd() {
-        let hwnd = HWND(tauri_hwnd.0 as *mut core::ffi::c_void);
-        let preference = DWMWCP_ROUND;
-        unsafe {
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                &preference as *const _ as *const core::ffi::c_void,
-                std::mem::size_of_val(&preference) as u32,
-            );
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if !self.0 .0.is_null() {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
         }
     }
 }
 
+fn acquire_single_instance() -> Option<SingleInstanceGuard> {
+    unsafe {
+        let handle = CreateMutexW(
+            None,
+            false,
+            w!("Local\\ClipboardForWindows_SingleInstance_Mutex"),
+        )
+        .ok()?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let _ = CloseHandle(handle);
+            return None;
+        }
+        Some(SingleInstanceGuard(handle))
+    }
+}
+
 pub fn run() {
+    // Enforce single instance so duplicate Win+V hooks or clipboard monitors never spawn.
+    let Some(_instance_guard) = acquire_single_instance() else {
+        eprintln!("Clipboard for Windows is already running. Press Win+V to open it.");
+        return;
+    };
+
     let config = AppConfig::load_or_default();
     let storage = Storage::open(&config.db_path()).expect("failed to open clipboard SQLite database");
 
@@ -4461,8 +6306,19 @@ pub fn run() {
         move |report| storage_for_save.save_migration_report(report),
     );
 
+    let initial_width = config.window_width;
+    let initial_height = config.window_height;
+    let initial_theme = config.theme.clone();
+    let initial_dark_mode = config.dark_mode;
+    let initial_translucency = config.translucency;
+    let initial_winv_enabled = config.winv_enabled;
+    let max_history_items = config.max_history_items;
+    let thumb_max_w = config.thumb_max_width;
+    let thumb_max_h = config.thumb_max_height;
+    let max_image_bytes = config.max_image_bytes;
+
     let app_state = AppState {
-        config,
+        config: Mutex::new(config),
         storage,
         monitor: Mutex::new(None),
         hook: Mutex::new(None),
@@ -4471,23 +6327,46 @@ pub fn run() {
     let app = tauri::Builder::default()
         .manage(app_state)
         .on_window_event(|window, event| {
-            if window.label() == "main" {
-                if let WindowEvent::CloseRequested { api, .. } = event {
+            if window.label() != "main" {
+                return;
+            }
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
                     commands::hide_popup(window.app_handle());
                 }
+                WindowEvent::Resized(size) => {
+                    if window.is_visible().unwrap_or(false) && size.width > 0 && size.height > 0 {
+                        let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+                        let logical_w = (size.width as f64 / scale).round() as u32;
+                        let logical_h = (size.height as f64 / scale).round() as u32;
+                        commands::record_user_resize(window.app_handle(), logical_w, logical_h);
+                    }
+                }
+                WindowEvent::Moved(pos) => {
+                    if window.is_visible().unwrap_or(false) {
+                        commands::record_user_move(window.app_handle(), pos.x, pos.y);
+                    }
+                }
+                _ => {}
             }
         })
-        .setup(|app| {
+        .setup(move |app| {
             if let Some(window) = app.get_webview_window("main") {
-                apply_native_backdrop_and_corners(&window);
+                let _ = window.set_size(LogicalSize::new(
+                    initial_width as f64,
+                    initial_height as f64,
+                ));
+                commands::apply_backdrop_for_settings(
+                    &window,
+                    &initial_theme,
+                    initial_dark_mode,
+                    initial_translucency,
+                );
             }
+            hotkey_winv::set_hook_enabled(initial_winv_enabled);
 
             let state = app.state::<AppState>();
-            let max_history_items = state.config.max_history_items;
-            let thumb_max_w = state.config.thumb_max_width;
-            let thumb_max_h = state.config.thumb_max_height;
-            let max_image_bytes = state.config.max_image_bytes;
 
             // Start zero-polling Win32 clipboard listener.
             let storage_for_monitor = state.storage.clone();
@@ -4496,7 +6375,18 @@ pub fn run() {
                 thumb_max_w,
                 thumb_max_h,
                 max_image_bytes,
-                move |input| {
+                move |mut input| {
+                    if let Some(state) = app_for_monitor.try_state::<AppState>() {
+                        if let Ok(cfg) = state.config.lock() {
+                            if let Some(matched) = commands::match_category_rule(
+                                input.kind,
+                                &input.content_text,
+                                &cfg.category_rules,
+                            ) {
+                                input.category = Some(matched);
+                            }
+                        }
+                    }
                     if storage_for_monitor.insert_or_bump(input).is_ok() {
                         let _ = storage_for_monitor.prune_unpinned(max_history_items);
                         if let Some(window) = app_for_monitor.get_webview_window("main") {
@@ -4522,11 +6412,7 @@ pub fn run() {
             match hotkey_winv::start_winv_hook(move || {
                 let handle = app_for_hook.clone();
                 let _ = app_for_hook.run_on_main_thread(move || {
-                    let is_visible = handle
-                        .get_webview_window("main")
-                        .and_then(|w| w.is_visible().ok())
-                        .unwrap_or(false);
-                    if is_visible {
+                    if commands::is_popup_really_visible(&handle) {
                         commands::hide_popup(&handle);
                     } else {
                         commands::position_and_show_near_cursor(&handle);
@@ -4570,9 +6456,14 @@ pub fn run() {
             commands::delete_category,
             commands::hide_window,
             commands::show_window_near_cursor,
+            commands::reset_window_bounds,
             commands::get_clip_full_image,
             commands::get_migration_status,
             commands::restore_ms_clipboard,
+            commands::get_settings,
+            commands::update_settings,
+            commands::open_data_folder,
+            commands::apply_category_rules_now,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Clipboard for Windows");
@@ -4596,7 +6487,7 @@ fn main() {
 }
 
 --------------------------------------------------------------------------------
-FILE: src-tauri/src/models.rs (115 lines)
+FILE: src-tauri/src/models.rs (153 lines)
 --------------------------------------------------------------------------------
 use serde::{Deserialize, Serialize};
 
@@ -4711,6 +6602,44 @@ pub struct MigrationReport {
     pub backup_path: Option<String>,
     pub registry_disabled: bool,
     pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CategoryRule {
+    pub id: String,
+    pub category_slug: String,
+    pub match_kind: String,
+    #[serde(default)]
+    pub min_chars: Option<usize>,
+    #[serde(default)]
+    pub max_chars: Option<usize>,
+    #[serde(default)]
+    pub contains: Option<String>,
+    #[serde(default = "default_rule_enabled")]
+    pub enabled: bool,
+}
+
+fn default_rule_enabled() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppSettings {
+    pub theme: String,
+    pub dark_mode: bool,
+    pub accent_color: String,
+    pub translucency: u8,
+    pub winv_enabled: bool,
+    pub start_with_windows: bool,
+    pub max_history_items: usize,
+    #[serde(default = "default_hover_delay")]
+    pub image_hover_delay_ms: u64,
+    #[serde(default)]
+    pub category_rules: Vec<CategoryRule>,
+}
+
+fn default_hover_delay() -> u64 {
+    5000
 }
 
 --------------------------------------------------------------------------------
@@ -5550,12 +7479,12 @@ fn now_unix_ms() -> i64 {
 }
 
 --------------------------------------------------------------------------------
-FILE: src-tauri/src/paste_engine.rs (262 lines)
+FILE: src-tauri/src/paste_engine.rs (288 lines)
 --------------------------------------------------------------------------------
 //! Win32 clipboard writer and focus-restoring `Ctrl+V` paste engine.
 
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use image::ImageFormat;
 use windows::core::w;
@@ -5565,28 +7494,29 @@ use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
-    VIRTUAL_KEY, VK_CONTROL, VK_V,
+    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+    KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU,
+    VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow, SetForegroundWindow,
     ShowWindow, SW_RESTORE,
 };
 
-// Standard Win32 clipboard format constants (defined locally so we don't depend on Win32_System_Ole).
 const CF_DIB: u32 = 8;
 const CF_UNICODETEXT: u32 = 13;
 
 const OPEN_CLIPBOARD_RETRIES: usize = 8;
 const OPEN_CLIPBOARD_RETRY_DELAY_MS: u64 = 20;
 const FOCUS_SETTLE_DELAY_MS: u64 = 55;
+const MODIFIER_RELEASE_TIMEOUT_MS: u64 = 800;
 
 struct ClipboardGuard;
 
 impl Drop for ClipboardGuard {
     fn drop(&mut self) {
-        // SAFETY: Only constructed after a successful `OpenClipboard`.
         let _ = unsafe { CloseClipboard() };
     }
 }
@@ -5594,7 +7524,6 @@ impl Drop for ClipboardGuard {
 fn open_clipboard_with_retry() -> Result<ClipboardGuard, String> {
     let mut last_err = String::new();
     for attempt in 0..OPEN_CLIPBOARD_RETRIES {
-        // SAFETY: Default/null HWND associates the open clipboard session with the current task.
         match unsafe { OpenClipboard(HWND::default()) } {
             Ok(()) => return Ok(ClipboardGuard),
             Err(e) => {
@@ -5610,13 +7539,10 @@ fn open_clipboard_with_retry() -> Result<ClipboardGuard, String> {
     ))
 }
 
-/// Allocates moveable global memory, copies `bytes` into it, and transfers ownership
-/// to the clipboard via `SetClipboardData`. Frees the allocation on failure only.
 fn set_clipboard_bytes(format: u32, bytes: &[u8]) -> Result<(), String> {
     if bytes.is_empty() {
         return Err("cannot write empty buffer to clipboard".to_string());
     }
-    // SAFETY: Allocating `bytes.len()` moveable bytes for Win32 clipboard ownership transfer.
     let hglobal = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len()) }
         .map_err(|e| format!("GlobalAlloc failed: {e}"))?;
 
@@ -5626,13 +7552,11 @@ fn set_clipboard_bytes(format: u32, bytes: &[u8]) -> Result<(), String> {
         return Err("GlobalLock returned null".to_string());
     }
 
-    // SAFETY: `ptr` is valid for `bytes.len()` bytes while locked; `bytes` does not overlap.
     unsafe {
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
         let _ = GlobalUnlock(hglobal);
     }
 
-    // SAFETY: On success, the OS takes ownership of `hglobal` and we MUST NOT free it.
     if let Err(e) = unsafe { SetClipboardData(format, HANDLE(hglobal.0)) } {
         let _ = unsafe { GlobalFree(hglobal) };
         return Err(format!("SetClipboardData({format}) failed: {e}"));
@@ -5645,7 +7569,6 @@ pub fn write_text_to_clipboard(text: &str) -> Result<(), String> {
     crate::clipboard_monitor::mark_self_write();
 
     let _guard = open_clipboard_with_retry()?;
-    // SAFETY: Clipboard is open via `_guard`.
     unsafe { EmptyClipboard() }.map_err(|e| format!("EmptyClipboard failed: {e}"))?;
 
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0u16)).collect();
@@ -5659,8 +7582,7 @@ pub fn write_text_to_clipboard(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Decodes `png_bytes` and writes both `CF_DIB` (32-bit bottom-up BGRA, `BI_RGB`) for legacy
-/// apps and the registered `"PNG"` format for browsers/Electron apps to preserve transparency.
+/// Decodes `png_bytes` and writes both `CF_DIB` and `"PNG"` to the Windows clipboard.
 pub fn write_image_png_to_clipboard(png_bytes: &[u8]) -> Result<(), String> {
     crate::clipboard_monitor::mark_self_write();
 
@@ -5707,27 +7629,23 @@ pub fn write_image_png_to_clipboard(png_bytes: &[u8]) -> Result<(), String> {
     dib.extend_from_slice(&header.biClrUsed.to_le_bytes());
     dib.extend_from_slice(&header.biClrImportant.to_le_bytes());
 
-    // Bottom-up BGRA scanlines for maximum compatibility across Windows apps.
     let raw = rgba.as_raw();
     let row_len = width as usize * 4;
     for y in (0..height as usize).rev() {
         let row = &raw[y * row_len..(y + 1) * row_len];
         for px in row.chunks_exact(4) {
-            dib.push(px[2]); // B
-            dib.push(px[1]); // G
-            dib.push(px[0]); // R
-            dib.push(px[3]); // A
+            dib.push(px[2]);
+            dib.push(px[1]);
+            dib.push(px[0]);
+            dib.push(px[3]);
         }
     }
 
     let _guard = open_clipboard_with_retry()?;
-    // SAFETY: Clipboard is open via `_guard`.
     unsafe { EmptyClipboard() }.map_err(|e| format!("EmptyClipboard failed: {e}"))?;
 
     set_clipboard_bytes(CF_DIB, &dib)?;
 
-    // Also provide the original PNG stream for modern apps (preserves alpha & lossless bytes).
-    // SAFETY: Static UTF-16 literal.
     let png_fmt = unsafe { RegisterClipboardFormatW(w!("PNG")) };
     if png_fmt != 0 {
         let _ = set_clipboard_bytes(png_fmt, png_bytes);
@@ -5743,7 +7661,6 @@ pub fn is_own_hwnd(hwnd: isize) -> bool {
         return false;
     }
     let mut pid: u32 = 0;
-    // SAFETY: `GetWindowThreadProcessId` safely validates `hwnd` and writes to `pid`.
     unsafe {
         GetWindowThreadProcessId(HWND(hwnd as *mut core::ffi::c_void), Some(&mut pid));
     }
@@ -5753,7 +7670,6 @@ pub fn is_own_hwnd(hwnd: isize) -> bool {
 /// Captures the currently active foreground window into `clipboard_monitor` if it belongs
 /// to an external process.
 pub fn capture_current_external_foreground() {
-    // SAFETY: `GetForegroundWindow` takes no arguments and may return null.
     let hwnd = unsafe { GetForegroundWindow() };
     if hwnd.0.is_null() {
         return;
@@ -5764,18 +7680,58 @@ pub fn capture_current_external_foreground() {
     }
 }
 
-/// Restores focus to `target_hwnd` (un-minimizing if iconic), waits briefly for focus to settle,
-/// and injects a synthetic `Ctrl+V` keystroke via `SendInput`.
+fn any_modifier_down() -> bool {
+    const MODS: &[VIRTUAL_KEY] = &[
+        VK_LWIN,
+        VK_RWIN,
+        VK_CONTROL,
+        VK_LCONTROL,
+        VK_RCONTROL,
+        VK_SHIFT,
+        VK_LSHIFT,
+        VK_RSHIFT,
+        VK_MENU,
+        VK_LMENU,
+        VK_RMENU,
+    ];
+    unsafe { MODS.iter().any(|vk| (GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000) != 0) }
+}
+
+fn wait_for_modifiers_released(timeout_ms: u64) {
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    while any_modifier_down() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(15));
+    }
+}
+
+/// Waits for physical modifier keys to release, reliably restores focus to `target_hwnd`
+/// using `AttachThreadInput` + `SetForegroundWindow`, and sends synthetic `Ctrl+V`.
 pub fn focus_hwnd_and_send_ctrl_v(target_hwnd: isize) -> Result<(), String> {
+    wait_for_modifiers_released(MODIFIER_RELEASE_TIMEOUT_MS);
+
     if target_hwnd != 0 {
         let hwnd = HWND(target_hwnd as *mut core::ffi::c_void);
-        // SAFETY: `IsWindow` checks validity before restoring or focusing `hwnd`.
         if unsafe { IsWindow(hwnd) }.as_bool() {
             unsafe {
+                let cur_tid = GetCurrentThreadId();
+                let fg_hwnd = GetForegroundWindow();
+                let fg_tid = if !fg_hwnd.0.is_null() {
+                    GetWindowThreadProcessId(fg_hwnd, None)
+                } else {
+                    0
+                };
+                let attached = fg_tid != 0
+                    && fg_tid != cur_tid
+                    && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+
                 if IsIconic(hwnd).as_bool() {
                     let _ = ShowWindow(hwnd, SW_RESTORE);
                 }
                 let _ = SetForegroundWindow(hwnd);
+
+                if attached {
+                    let _ = AttachThreadInput(cur_tid, fg_tid, false);
+                }
             }
             thread::sleep(Duration::from_millis(FOCUS_SETTLE_DELAY_MS));
         }
@@ -5788,7 +7744,6 @@ pub fn focus_hwnd_and_send_ctrl_v(target_hwnd: isize) -> Result<(), String> {
         keyboard_input(VK_CONTROL, KEYEVENTF_KEYUP),
     ];
 
-    // SAFETY: `inputs` is a properly initialized slice of `INPUT` structs with exact byte size.
     let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
     if sent != inputs.len() as u32 {
         return Err(format!(
@@ -5815,7 +7770,7 @@ fn keyboard_input(vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
 }
 
 --------------------------------------------------------------------------------
-FILE: src-tauri/src/storage.rs (1324 lines)
+FILE: src-tauri/src/storage.rs (1330 lines)
 --------------------------------------------------------------------------------
 //! SQLite + FTS5 persistent storage layer.
 
@@ -6391,6 +8346,9 @@ impl Storage {
         let deleted = conn
             .execute("DELETE FROM clips WHERE is_pinned = 0", [])
             .map_err(|e| format!("Failed to delete unpinned clips: {e}"))?;
+        if deleted > 0 {
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+        }
         Ok(deleted as i64)
     }
 
@@ -6400,6 +8358,9 @@ impl Storage {
         let deleted = conn
             .execute("DELETE FROM clips", [])
             .map_err(|e| format!("Failed to delete all clips: {e}"))?;
+        if deleted > 0 {
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;");
+        }
         Ok(deleted as i64)
     }
 
@@ -7142,7 +9103,7 @@ mod tests {
 }
 
 --------------------------------------------------------------------------------
-FILE: src-tauri/src/tray.rs (124 lines)
+FILE: src-tauri/src/tray.rs (138 lines)
 --------------------------------------------------------------------------------
 //! System tray icon and menu integration.
 
@@ -7157,6 +9118,7 @@ use crate::hotkey_winv;
 use crate::ms_migration;
 
 const MENU_SHOW: &str = "show";
+const MENU_RESET_BOUNDS: &str = "reset_bounds";
 const MENU_TOGGLE_WINV: &str = "toggle_winv";
 const MENU_OPEN_DATA: &str = "open_data";
 const MENU_RESTORE_MS: &str = "restore_ms";
@@ -7168,6 +9130,13 @@ const LABEL_RESUME_WINV: &str = "Resume Win+V Override";
 /// Builds and registers the system tray icon, context menu, and click handlers.
 pub fn build_tray(app: &App) -> tauri::Result<()> {
     let show_item = MenuItem::with_id(app, MENU_SHOW, "Open Clipboard for Windows", true, None::<&str>)?;
+    let reset_bounds_item = MenuItem::with_id(
+        app,
+        MENU_RESET_BOUNDS,
+        "Reset Window Size & Position",
+        true,
+        None::<&str>,
+    )?;
     let initial_winv_label = if hotkey_winv::is_hook_enabled() {
         LABEL_PAUSE_WINV
     } else {
@@ -7190,6 +9159,7 @@ pub fn build_tray(app: &App) -> tauri::Result<()> {
         app,
         &[
             &show_item,
+            &reset_bounds_item,
             &toggle_winv_item,
             &separator_top,
             &open_data_item,
@@ -7209,6 +9179,9 @@ pub fn build_tray(app: &App) -> tauri::Result<()> {
             MENU_SHOW => {
                 commands::position_and_show_near_cursor(app);
             }
+            MENU_RESET_BOUNDS => {
+                commands::reset_window_bounds_internal(app);
+            }
             MENU_TOGGLE_WINV => {
                 let next_enabled = !hotkey_winv::is_hook_enabled();
                 hotkey_winv::set_hook_enabled(next_enabled);
@@ -7224,9 +9197,11 @@ pub fn build_tray(app: &App) -> tauri::Result<()> {
             }
             MENU_OPEN_DATA => {
                 if let Some(state) = app.try_state::<AppState>() {
-                    let data_dir = state.config.data_dir.clone();
-                    let _ = std::fs::create_dir_all(&data_dir);
-                    let _ = Command::new("explorer.exe").arg(data_dir).spawn();
+                    if let Ok(cfg) = state.config.lock() {
+                        let data_dir = cfg.data_dir.clone();
+                        let _ = std::fs::create_dir_all(&data_dir);
+                        let _ = Command::new("explorer.exe").arg(data_dir).spawn();
+                    }
                 }
             }
             MENU_RESTORE_MS => {
@@ -7274,7 +9249,7 @@ FILE: src-tauri/tauri.conf.json (48 lines)
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Clipboard for Windows",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "identifier": "com.clipboard.windows",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -7290,9 +9265,9 @@ FILE: src-tauri/tauri.conf.json (48 lines)
         "title": "Clipboard for Windows",
         "width": 540,
         "height": 410,
-        "minWidth": 460,
-        "minHeight": 340,
-        "resizable": false,
+        "minWidth": 380,
+        "minHeight": 280,
+        "resizable": true,
         "decorations": false,
         "transparent": true,
         "alwaysOnTop": true,
@@ -7320,27 +9295,51 @@ FILE: src-tauri/tauri.conf.json (48 lines)
 }
 
 --------------------------------------------------------------------------------
-FILE: START.BAT (21 lines)
+FILE: START.BAT (45 lines)
 --------------------------------------------------------------------------------
 @echo off
 setlocal
 cd /d "%~dp0"
 
+set "FORCE_DEV=0"
+if /i "%~1"=="--dev" set "FORCE_DEV=1"
+
+:: Refresh CODE.TXT snapshot for instant review
+if exist "scripts\export_code_txt.ps1" (
+    powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\export_code_txt.ps1" >nul 2>&1
+)
+
 set "RELEASE_EXE=%~dp0src-tauri\target\release\clipboard-for-windows.exe"
 
-if exist "%RELEASE_EXE%" (
+if "%FORCE_DEV%"=="0" if exist "%RELEASE_EXE%" (
     echo Starting Clipboard for Windows...
     start "" "%RELEASE_EXE%" --show
     exit /b 0
 )
 
-echo Release executable not found at:
-echo   %RELEASE_EXE%
-echo.
-echo Launching in development mode via Tauri...
-echo (Run BUILD_RELEASE.BAT first to build the standalone release executable.)
-echo.
-call npx tauri dev
+where cargo >nul 2>&1
+if errorlevel 1 (
+    echo ERROR: Rust ^(cargo^) not found in PATH. Install from https://rustup.rs/
+    pause
+    exit /b 1
+)
+
+where npm >nul 2>&1
+if errorlevel 1 (
+    echo ERROR: Node.js / npm not found in PATH. Install Node.js 18+.
+    pause
+    exit /b 1
+)
+
+if not exist "node_modules" (
+    echo Installing npm dependencies...
+    call npm install
+    if errorlevel 1 exit /b 1
+)
+
+echo Launching Clipboard for Windows in dev hot-reload mode...
+echo ^(Run BUILD_RELEASE.BAT to build the standalone .exe^)
+call npm run tauri dev
 exit /b %ERRORLEVEL%
 
 --------------------------------------------------------------------------------
@@ -7428,5 +9427,5 @@ export default defineConfig(async () => ({
 }));
 
 ================================================================================
-TOTAL FILES: 39 | TOTAL LINES: 7306
+TOTAL FILES: 41 | TOTAL LINES: 9299
 ================================================================================

@@ -1,25 +1,61 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
+  applyCategoryRulesNow,
   copyClip,
   createCategory,
   deleteAll,
   deleteCategory,
   deleteClip,
   deleteUnpinned,
+  getClipFullImage,
+  getSettings,
   getStateSnapshot,
   hideWindow,
+  openDataFolder,
   pasteClip,
+  resetWindowBounds,
+  restoreMsClipboard,
+  setClipCategory,
   togglePin,
   updatePinLabel,
+  updateSettings,
 } from "./api";
 import { CategoryPills } from "./components/CategoryPills";
 import { ClipList } from "./components/ClipList";
 import { PinnedStrip } from "./components/PinnedStrip";
+import { ResizeHandles } from "./components/ResizeHandles";
 import { SearchBar } from "./components/SearchBar";
+import { SettingsPanel } from "./components/SettingsPanel";
 import { TitleBar } from "./components/TitleBar";
 import { useKeyboardNav } from "./hooks/useKeyboardNav";
-import type { CategoryItem, ClipItem } from "./types";
+import type { AppSettings, CategoryItem, ClipItem } from "./types";
+
+const DEFAULT_SETTINGS: AppSettings = {
+  theme: "translucent",
+  dark_mode: false,
+  accent_color: "#2563eb",
+  translucency: 48,
+  winv_enabled: true,
+  start_with_windows: false,
+  max_history_items: 5000,
+  image_hover_delay_ms: 5000,
+  category_rules: [],
+};
+
+function applyThemeToDocument(settings: AppSettings): void {
+  const root = document.documentElement;
+  const effectiveDark =
+    settings.theme === "dark" ||
+    (settings.theme === "translucent" && settings.dark_mode);
+  root.setAttribute("data-theme", settings.theme);
+  root.setAttribute("data-mode", effectiveDark ? "dark" : "light");
+  root.style.setProperty("--cfw-accent", settings.accent_color);
+  root.style.setProperty(
+    "--cfw-shell-alpha",
+    String(Math.min(0.96, Math.max(0.12, (settings.translucency / 100) * 0.72))),
+  );
+}
 
 interface ToastState {
   id: number;
@@ -46,23 +82,33 @@ export default function App() {
   const [activeIndex, setActiveIndex] = useState(0);
   const [clearMenuOpen, setClearMenuOpen] = useState(false);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [previewImage, setPreviewImage] = useState<{
+    item: ClipItem;
+    dataUrl: string;
+  } | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
 
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const ignoreBlurUntilRef = useRef<number>(0);
   const toastTimerRef = useRef<number | null>(null);
   const requestIdRef = useRef<number>(0);
   const queryRef = useRef({ search: "", category: "all" });
-  const menuOpenRef = useRef(false);
 
   queryRef.current = { search, category: selectedCategory };
-  menuOpenRef.current = clearMenuOpen || addMenuOpen;
 
-  const extendBlurGuard = useCallback((ms = 250) => {
-    ignoreBlurUntilRef.current = Math.max(
-      ignoreBlurUntilRef.current,
-      Date.now() + ms,
-    );
+  const customCategories = useMemo(
+    () => categories.filter((c) => !c.is_builtin),
+    [categories],
+  );
+
+  // Keep relative timestamps fresh while the overlay stays open
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      setNowTick(Date.now());
+    }, 30_000);
+    return () => window.clearInterval(interval);
   }, []);
 
   const showToast = useCallback(
@@ -115,6 +161,20 @@ export default function App() {
     [showToast],
   );
 
+  useEffect(() => {
+    applyThemeToDocument(settings);
+  }, [settings]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    void getSettings()
+      .then((loaded) => {
+        setSettings(loaded);
+        applyThemeToDocument(loaded);
+      })
+      .catch(() => {});
+  }, []);
+
   // Initial load + query change sync (debounced for typing)
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -125,7 +185,7 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [search, selectedCategory, refreshSnapshot]);
 
-  // Tauri window & clipboard events
+  // Tauri window & clipboard events (NO blur auto-hide: close strictly via X, Win+V, Esc, or paste)
   useEffect(() => {
     if (!isTauriRuntime()) return;
     const unlisteners: UnlistenFn[] = [];
@@ -133,6 +193,7 @@ export default function App() {
 
     const register = async () => {
       const u1 = await listen("clipboard-updated", () => {
+        setNowTick(Date.now());
         void refreshSnapshot();
       });
       if (cancelled) {
@@ -142,7 +203,7 @@ export default function App() {
       unlisteners.push(u1);
 
       const u2 = await listen("popup-shown", () => {
-        extendBlurGuard(250);
+        setNowTick(Date.now());
         setClearMenuOpen(false);
         setAddMenuOpen(false);
         setActiveIndex(0);
@@ -160,12 +221,27 @@ export default function App() {
       const u3 = await listen("popup-hidden", () => {
         setClearMenuOpen(false);
         setAddMenuOpen(false);
+        setSettingsOpen(false);
+        setPreviewImage(null);
+        setSearch("");
       });
       if (cancelled) {
         u3();
         return;
       }
       unlisteners.push(u3);
+
+      const u4 = await listen<AppSettings>("settings-updated", (event) => {
+        if (event.payload) {
+          setSettings(event.payload);
+          applyThemeToDocument(event.payload);
+        }
+      });
+      if (cancelled) {
+        u4();
+        return;
+      }
+      unlisteners.push(u4);
     };
 
     void register().catch((error) => {
@@ -178,50 +254,103 @@ export default function App() {
         unlisten();
       }
     };
-  }, [extendBlurGuard, refreshSnapshot, showToast]);
-
-  // Hide popup on true focus loss (guarded during internal popovers/focus switches)
-  useEffect(() => {
-    if (!isTauriRuntime()) return;
-    const handleBlur = () => {
-      if (Date.now() < ignoreBlurUntilRef.current) return;
-      if (document.visibilityState !== "visible") return;
-      if (menuOpenRef.current) return;
-      void hideWindow().catch(() => {
-        // Ignore hide failures when window is already hidden
-      });
-    };
-
-    window.addEventListener("blur", handleBlur);
-    return () => window.removeEventListener("blur", handleBlur);
-  }, []);
+  }, [refreshSnapshot, showToast]);
 
   const handleClose = useCallback(() => {
     setClearMenuOpen(false);
     setAddMenuOpen(false);
+    setSettingsOpen(false);
     if (!isTauriRuntime()) return;
     void hideWindow().catch((error) => {
       showToast(getErrorMessage(error), "error");
     });
   }, [showToast]);
 
-  const handleClearMenuOpenChange = useCallback(
-    (open: boolean) => {
-      extendBlurGuard(250);
-      if (open) setAddMenuOpen(false);
-      setClearMenuOpen(open);
+  const handleToggleSettings = useCallback(() => {
+    setClearMenuOpen(false);
+    setAddMenuOpen(false);
+    setSettingsOpen((prev) => !prev);
+  }, []);
+
+  const handleUpdateSettings = useCallback(
+    (next: AppSettings) => {
+      setSettings(next);
+      applyThemeToDocument(next);
+      if (!isTauriRuntime()) return;
+      void updateSettings(next).catch((error) => {
+        showToast(getErrorMessage(error), "error");
+      });
     },
-    [extendBlurGuard],
+    [showToast],
   );
 
-  const handleAddMenuOpenChange = useCallback(
-    (open: boolean) => {
-      extendBlurGuard(250);
-      if (open) setClearMenuOpen(false);
-      setAddMenuOpen(open);
+  const handleResetBounds = useCallback(() => {
+    if (!isTauriRuntime()) return;
+    void resetWindowBounds()
+      .then(() => showToast("Window size & position reset"))
+      .catch((error) => showToast(getErrorMessage(error), "error"));
+  }, [showToast]);
+
+  const handleOpenDataFolder = useCallback(() => {
+    if (!isTauriRuntime()) return;
+    void openDataFolder().catch((error) =>
+      showToast(getErrorMessage(error), "error"),
+    );
+  }, [showToast]);
+
+  const handleRestoreMsClipboard = useCallback(() => {
+    if (!isTauriRuntime()) return;
+    void restoreMsClipboard()
+      .then(() => showToast("Microsoft Clipboard History re-enabled"))
+      .catch((error) => showToast(getErrorMessage(error), "error"));
+  }, [showToast]);
+
+  const handleApplyRulesNow = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const updated = await applyCategoryRulesNow();
+      showToast(
+        `Applied rules — updated ${updated} ${updated === 1 ? "clip" : "clips"}`,
+      );
+      await refreshSnapshot();
+    } catch (error) {
+      showToast(getErrorMessage(error), "error");
+    }
+  }, [refreshSnapshot, showToast]);
+
+  const handleImageHoverPreview = useCallback(
+    (item: ClipItem) => {
+      if (!isTauriRuntime()) {
+        if (item.thumb_data_url) {
+          setPreviewImage({ item, dataUrl: item.thumb_data_url });
+        }
+        return;
+      }
+      void getClipFullImage(item.id)
+        .then((fullUrl) => {
+          const url = fullUrl || item.thumb_data_url;
+          if (url) {
+            setPreviewImage({ item, dataUrl: url });
+          }
+        })
+        .catch(() => {
+          if (item.thumb_data_url) {
+            setPreviewImage({ item, dataUrl: item.thumb_data_url });
+          }
+        });
     },
-    [extendBlurGuard],
+    [],
   );
+
+  const handleClearMenuOpenChange = useCallback((open: boolean) => {
+    if (open) setAddMenuOpen(false);
+    setClearMenuOpen(open);
+  }, []);
+
+  const handleAddMenuOpenChange = useCallback((open: boolean) => {
+    if (open) setClearMenuOpen(false);
+    setAddMenuOpen(open);
+  }, []);
 
   const handleSelectCategory = useCallback((slug: string) => {
     setSelectedCategory(slug);
@@ -261,15 +390,27 @@ export default function App() {
     [refreshSnapshot, showToast],
   );
 
+  const handleSetCategory = useCallback(
+    (id: number, categorySlug: string) => {
+      if (!isTauriRuntime()) return;
+      void setClipCategory(id, categorySlug)
+        .then(() => {
+          showToast("Category updated");
+          return refreshSnapshot();
+        })
+        .catch((error) => showToast(getErrorMessage(error), "error"));
+    },
+    [refreshSnapshot, showToast],
+  );
+
   const handleEditPinLabel = useCallback(
     (id: number, label: string | null) => {
       if (!isTauriRuntime()) return;
-      extendBlurGuard(250);
       void updatePinLabel(id, label)
         .then(() => refreshSnapshot())
         .catch((error) => showToast(getErrorMessage(error), "error"));
     },
-    [extendBlurGuard, refreshSnapshot, showToast],
+    [refreshSnapshot, showToast],
   );
 
   const handleDelete = useCallback(
@@ -283,7 +424,6 @@ export default function App() {
   );
 
   const handleDeleteUnpinned = useCallback(async () => {
-    extendBlurGuard(250);
     if (!isTauriRuntime()) return;
     try {
       const removed = await deleteUnpinned();
@@ -294,10 +434,9 @@ export default function App() {
     } catch (error) {
       showToast(getErrorMessage(error), "error");
     }
-  }, [extendBlurGuard, refreshSnapshot, showToast]);
+  }, [refreshSnapshot, showToast]);
 
   const handleDeleteAll = useCallback(async () => {
-    extendBlurGuard(250);
     if (!isTauriRuntime()) return;
     try {
       const removed = await deleteAll();
@@ -307,11 +446,10 @@ export default function App() {
     } catch (error) {
       showToast(getErrorMessage(error), "error");
     }
-  }, [extendBlurGuard, refreshSnapshot, showToast]);
+  }, [refreshSnapshot, showToast]);
 
   const handleCreateCategory = useCallback(
     async (name: string) => {
-      extendBlurGuard(250);
       if (!isTauriRuntime()) return;
       try {
         const created = await createCategory(name);
@@ -323,12 +461,11 @@ export default function App() {
         showToast(getErrorMessage(error), "error");
       }
     },
-    [extendBlurGuard, refreshSnapshot, search, showToast],
+    [refreshSnapshot, search, showToast],
   );
 
   const handleDeleteCategory = useCallback(
     async (slug: string) => {
-      extendBlurGuard(250);
       if (!isTauriRuntime()) return;
       try {
         await deleteCategory(slug);
@@ -342,16 +479,20 @@ export default function App() {
         showToast(getErrorMessage(error), "error");
       }
     },
-    [extendBlurGuard, refreshSnapshot, search, selectedCategory, showToast],
+    [refreshSnapshot, search, selectedCategory, showToast],
   );
 
   const handleFocusSearch = useCallback(() => {
-    extendBlurGuard(250);
     searchInputRef.current?.focus();
     searchInputRef.current?.select();
-  }, [extendBlurGuard]);
+  }, []);
 
+  // Esc closes an open popover first, otherwise immediately closes the window in 1 press.
   const handleEscape = useCallback(() => {
+    if (previewImage) {
+      setPreviewImage(null);
+      return;
+    }
     if (clearMenuOpen) {
       setClearMenuOpen(false);
       return;
@@ -360,30 +501,34 @@ export default function App() {
       setAddMenuOpen(false);
       return;
     }
-    if (search.length > 0) {
-      setSearch("");
-      setActiveIndex(0);
+    if (settingsOpen) {
+      setSettingsOpen(false);
       return;
     }
     handleClose();
-  }, [addMenuOpen, clearMenuOpen, handleClose, search]);
+  }, [previewImage, addMenuOpen, clearMenuOpen, settingsOpen, handleClose]);
 
   useKeyboardNav({
     itemCount: clips.length,
     activeIndex,
     setActiveIndex,
     onPasteActive: () => {
-      if (clearMenuOpen || addMenuOpen) return;
+      if (clearMenuOpen || addMenuOpen || settingsOpen) return;
       const active = clips[activeIndex];
       if (active) handlePaste(active.id);
     },
     onCopyActive: () => {
-      if (clearMenuOpen || addMenuOpen) return;
+      if (clearMenuOpen || addMenuOpen || settingsOpen) return;
       const active = clips[activeIndex];
       if (active) handleCopy(active.id);
     },
+    onTogglePinActive: () => {
+      if (clearMenuOpen || addMenuOpen || settingsOpen) return;
+      const active = clips[activeIndex];
+      if (active) handleTogglePin(active.id);
+    },
     onDeleteActive: () => {
-      if (clearMenuOpen || addMenuOpen) return;
+      if (clearMenuOpen || addMenuOpen || settingsOpen) return;
       const active = clips[activeIndex];
       if (active) handleDelete(active.id);
     },
@@ -401,60 +546,146 @@ export default function App() {
 
   return (
     <div className="app-shell relative">
+      <ResizeHandles />
+
       <TitleBar
         open={clearMenuOpen}
         onOpenChange={handleClearMenuOpenChange}
+        settingsOpen={settingsOpen}
+        onToggleSettings={handleToggleSettings}
         onDeleteUnpinned={handleDeleteUnpinned}
         onDeleteAll={handleDeleteAll}
         onClose={handleClose}
       />
 
-      <div className="shrink-0 px-3.5 pb-2">
-        <SearchBar
-          ref={searchInputRef}
-          value={search}
-          onChange={(value) => {
-            setSearch(value);
-            setActiveIndex(0);
-          }}
-        />
-      </div>
-
-      <div className="shrink-0 border-b border-[var(--cfw-border)] px-3.5 pb-2">
-        <CategoryPills
+      {settingsOpen ? (
+        <SettingsPanel
+          settings={settings}
           categories={categories}
-          selectedSlug={selectedCategory}
-          onSelect={handleSelectCategory}
-          addMenuOpen={addMenuOpen}
-          onAddMenuOpenChange={handleAddMenuOpenChange}
+          onChange={handleUpdateSettings}
+          onClose={() => setSettingsOpen(false)}
           onCreateCategory={handleCreateCategory}
           onDeleteCategory={handleDeleteCategory}
+          onApplyRulesNow={handleApplyRulesNow}
+          onResetBounds={handleResetBounds}
+          onOpenDataFolder={handleOpenDataFolder}
+          onRestoreMsClipboard={handleRestoreMsClipboard}
         />
-      </div>
+      ) : (
+        <>
+          <div className="shrink-0 px-3.5 pb-2">
+            <SearchBar
+              ref={searchInputRef}
+              value={search}
+              onChange={(value) => {
+                setSearch(value);
+                setActiveIndex(0);
+              }}
+            />
+          </div>
 
-      {pinned.length > 0 && (
-        <div className="shrink-0 border-b border-[var(--cfw-border)] px-3.5 py-2">
-          <PinnedStrip
-            items={pinned}
-            onPaste={handlePaste}
-            onUnpin={handleTogglePin}
-            onEditLabel={handleEditPinLabel}
-          />
-        </div>
+          <div className="shrink-0 border-b border-[var(--cfw-border)] px-3.5 pb-2">
+            <CategoryPills
+              categories={categories}
+              selectedSlug={selectedCategory}
+              onSelect={handleSelectCategory}
+              addMenuOpen={addMenuOpen}
+              onAddMenuOpenChange={handleAddMenuOpenChange}
+              onCreateCategory={handleCreateCategory}
+              onDeleteCategory={handleDeleteCategory}
+            />
+          </div>
+
+          {pinned.length > 0 && (
+            <div className="shrink-0 border-b border-[var(--cfw-border)] px-3.5 py-2">
+              <PinnedStrip
+                items={pinned}
+                onPaste={handlePaste}
+                onUnpin={handleTogglePin}
+                onEditLabel={handleEditPinLabel}
+              />
+            </div>
+          )}
+
+          <main className="slim-scroll flex-1 min-h-0 overflow-y-auto px-3.5 py-2">
+            <ClipList
+              items={clips}
+              customCategories={customCategories}
+              nowTick={nowTick}
+              imageHoverDelayMs={settings.image_hover_delay_ms}
+              onImageHoverPreview={handleImageHoverPreview}
+              activeIndex={activeIndex}
+              onSelectIndex={setActiveIndex}
+              onPaste={handlePaste}
+              onCopy={handleCopy}
+              onTogglePin={handleTogglePin}
+              onSetCategory={handleSetCategory}
+              onDelete={handleDelete}
+              emptyMessage={emptyMessage}
+            />
+          </main>
+        </>
       )}
 
-      <main className="slim-scroll flex-1 min-h-0 overflow-y-auto px-3.5 py-2">
-        <ClipList
-          items={clips}
-          activeIndex={activeIndex}
-          onSelectIndex={setActiveIndex}
-          onPaste={handlePaste}
-          onCopy={handleCopy}
-          onTogglePin={handleTogglePin}
-          onDelete={handleDelete}
-          emptyMessage={emptyMessage}
-        />
-      </main>
+      {previewImage && (
+        <div
+          role="dialog"
+          aria-label="Image preview"
+          onClick={() => setPreviewImage(null)}
+          className="absolute inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flyout-acrylic flex max-h-full max-w-full flex-col overflow-hidden rounded-[12px] p-2"
+          >
+            <img
+              src={previewImage.dataUrl}
+              alt={previewImage.item.preview_text}
+              className="max-h-[260px] max-w-full rounded-[8px] object-contain"
+              draggable={false}
+            />
+            <div className="mt-2 flex items-center justify-between gap-2 px-1 text-[11.5px]">
+              <span className="truncate text-[var(--cfw-text-secondary)]">
+                {previewImage.item.image_width && previewImage.item.image_height
+                  ? `${previewImage.item.image_width} × ${previewImage.item.image_height}`
+                  : "Image"}
+                {previewImage.item.image_bytes_len
+                  ? ` · ${Math.round(previewImage.item.image_bytes_len / 1024)} KB`
+                  : ""}
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleCopy(previewImage.item.id);
+                    setPreviewImage(null);
+                  }}
+                  className="rounded-[6px] border border-[var(--cfw-border-strong)] px-2 py-0.5 font-medium text-[var(--cfw-text-primary)] hover:bg-[var(--cfw-surface-hover)]"
+                >
+                  Copy
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handlePaste(previewImage.item.id);
+                    setPreviewImage(null);
+                  }}
+                  className="rounded-[6px] bg-[var(--cfw-accent)] px-2 py-0.5 font-medium text-white hover:opacity-90"
+                >
+                  Paste
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewImage(null)}
+                  className="rounded-[6px] border border-[var(--cfw-border)] px-2 py-0.5 text-[var(--cfw-text-secondary)] hover:bg-[var(--cfw-surface-hover)]"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {toast && (
         <div

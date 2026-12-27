@@ -3,12 +3,17 @@
 //! Runs on a dedicated OS thread with its own Win32 message loop and dispatches
 //! trigger callbacks asynchronously on a separate worker thread so the hook
 //! procedure always returns well below Windows' `LowLevelHooksTimeout`.
+//!
+//! IMPORTANT: Always checks live OS key state via `GetAsyncKeyState(VK_LWIN/VK_RWIN)`
+//! instead of cached Win booleans that can stick `true` when `WM_KEYUP` is dropped
+//! across elevated (UIPI) windows or focus transitions.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use once_cell::sync::Lazy;
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
@@ -16,8 +21,8 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LWIN, VK_MENU,
-    VK_RCONTROL, VK_RMENU, VK_RWIN, VK_V,
+    KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU,
+    VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW,
@@ -38,19 +43,27 @@ static HOOK_ENABLED: AtomicBool = AtomicBool::new(true);
 static HOOK_ACTIVE: AtomicBool = AtomicBool::new(false);
 static HOOK_HANDLE: AtomicIsize = AtomicIsize::new(0);
 
-static LWIN_DOWN: AtomicBool = AtomicBool::new(false);
-static RWIN_DOWN: AtomicBool = AtomicBool::new(false);
 static SUPPRESS_WIN_RELEASE: AtomicBool = AtomicBool::new(false);
 static WINV_SWALLOWED_V: AtomicBool = AtomicBool::new(false);
+static LAST_WINV_DOWN_MS: AtomicU64 = AtomicU64::new(0);
+static LAST_V_TRIGGER_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Ignore OS key-repeat while holding Win+V; always allow a fresh press after this window.
+const REPEAT_SUPPRESS_MS: u64 = 240;
+/// Auto-expire swallowed-V keyup guard if Windows dropped WM_KEYUP across focus changes.
+const SWALLOW_EXPIRE_MS: u64 = 450;
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 /// Non-blocking channel sender used by the hook proc to notify the dispatcher thread.
-/// Only locked briefly during start/stop; the hook proc uses `try_lock()` so it never blocks.
 static DISPATCH_TX: Lazy<Mutex<Option<SyncSender<()>>>> = Lazy::new(|| Mutex::new(None));
 
 /// Handle controlling the lifetime of the installed `Win+V` keyboard hook.
-///
-/// Dropping this handle automatically posts `WM_QUIT` to the hook thread,
-/// unhooks `WH_KEYBOARD_LL`, and joins both worker threads.
 pub struct WinVHookHandle {
     thread_id: Arc<AtomicU32>,
     hook_thread: Mutex<Option<JoinHandle<()>>>,
@@ -60,8 +73,6 @@ pub struct WinVHookHandle {
 
 impl WinVHookHandle {
     /// Gracefully stops the keyboard hook and joins its OS threads.
-    ///
-    /// Safe to call multiple times (idempotent).
     pub fn stop(&self) {
         if self.stopped.swap(true, Ordering::SeqCst) {
             return;
@@ -69,15 +80,11 @@ impl WinVHookHandle {
 
         let tid = self.thread_id.load(Ordering::SeqCst);
         if tid != 0 {
-            // SAFETY: `tid` belongs to our hook message-loop thread, which creates
-            // its queue before publishing `tid`. Ignoring the error handles the
-            // case where the thread has already exited.
             unsafe {
                 let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
             }
         }
 
-        // Closing the sender wakes and terminates the dispatcher thread.
         if let Ok(mut guard) = DISPATCH_TX.lock() {
             *guard = None;
         }
@@ -112,6 +119,9 @@ impl Drop for WinVHookHandle {
 /// Enables or pauses `Win+V` interception without uninstalling the hook.
 pub fn set_hook_enabled(enabled: bool) {
     HOOK_ENABLED.store(enabled, Ordering::SeqCst);
+    if !enabled {
+        reset_key_state();
+    }
 }
 
 /// Returns whether `Win+V` interception is currently enabled.
@@ -124,9 +134,14 @@ pub fn is_hook_active() -> bool {
     HOOK_ACTIVE.load(Ordering::SeqCst)
 }
 
+/// Clears transient chord state when the popup is hidden/closed.
+pub fn clear_transient_state() {
+    reset_key_state();
+}
+
 /// Installs a permanent global `WH_KEYBOARD_LL` hook on a dedicated OS thread
-/// that intercepts `Win+V` (without `Ctrl` or `Alt`), suppresses the Windows
-/// Start Menu activation, and invokes `on_trigger` asynchronously.
+/// that intercepts pure `Win+V` (without `Ctrl`, `Alt`, or `Shift`), suppresses
+/// Windows Start Menu activation, and invokes `on_trigger` asynchronously.
 pub fn start_winv_hook<F>(on_trigger: F) -> Result<WinVHookHandle, String>
 where
     F: Fn() + Send + Sync + 'static,
@@ -204,11 +219,8 @@ where
 }
 
 fn run_hook_thread(thread_id: Arc<AtomicU32>, ready_tx: SyncSender<Result<u32, String>>) {
-    // SAFETY: All Win32 calls execute on this dedicated hook thread with valid arguments.
     unsafe {
         let mut msg = MSG::default();
-        // Force creation of this thread's message queue before signaling readiness
-        // so an immediate `PostThreadMessageW(WM_QUIT)` cannot race and get dropped.
         let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
 
         let tid = GetCurrentThreadId();
@@ -265,11 +277,9 @@ unsafe extern "system" fn low_level_keyboard_proc(
         return CallNextHookEx(hhk, n_code, w_param, l_param);
     }
 
-    // SAFETY: Windows guarantees `l_param` points to a valid `KBDLLHOOKSTRUCT`
-    // when `n_code == HC_ACTION` and `l_param != 0`.
     let kb = &*(l_param.0 as *const KBDLLHOOKSTRUCT);
 
-    // Ignore injected events (including our own 0xFF Start Menu suppressor).
+    // Ignore injected events (including our own 0xFF Start Menu suppressor and Ctrl+V paste).
     if (kb.flags.0 & LLKHF_INJECTED.0) != 0
         || kb.dwExtraInfo == SELF_EXTRA_INFO
         || kb.vkCode == DUMMY_VK as u32
@@ -282,29 +292,17 @@ unsafe extern "system" fn low_level_keyboard_proc(
     let is_keyup = msg == WM_KEYUP || msg == WM_SYSKEYUP;
     let vk = kb.vkCode as u16;
 
-    if vk == VK_LWIN.0 {
-        if is_keydown {
-            LWIN_DOWN.store(true, Ordering::SeqCst);
-        } else if is_keyup {
-            LWIN_DOWN.store(false, Ordering::SeqCst);
-            if !RWIN_DOWN.load(Ordering::SeqCst)
-                && SUPPRESS_WIN_RELEASE.swap(false, Ordering::SeqCst)
-            {
-                send_dummy_mask_key();
-            }
-        }
-        // Always let Win key events pass through so Windows never sees a stuck Win key.
-        return CallNextHookEx(hhk, n_code, w_param, l_param);
-    }
-
-    if vk == VK_RWIN.0 {
-        if is_keydown {
-            RWIN_DOWN.store(true, Ordering::SeqCst);
-        } else if is_keyup {
-            RWIN_DOWN.store(false, Ordering::SeqCst);
-            if !LWIN_DOWN.load(Ordering::SeqCst)
-                && SUPPRESS_WIN_RELEASE.swap(false, Ordering::SeqCst)
-            {
+    // On any Win key press or release, reset stale V-repeat state.
+    // On Win key release after a Win+V chord, inject dummy 0xFF to suppress Start Menu.
+    if vk == VK_LWIN.0 || vk == VK_RWIN.0 {
+        WINV_SWALLOWED_V.store(false, Ordering::SeqCst);
+        if is_keyup {
+            let other_win_down = if vk == VK_LWIN.0 {
+                is_vk_down(VK_RWIN)
+            } else {
+                is_vk_down(VK_LWIN)
+            };
+            if !other_win_down && SUPPRESS_WIN_RELEASE.swap(false, Ordering::SeqCst) {
                 send_dummy_mask_key();
             }
         }
@@ -312,33 +310,55 @@ unsafe extern "system" fn low_level_keyboard_proc(
     }
 
     if vk == VK_V.0 {
+        let now = now_ms();
         if is_keyup {
-            if WINV_SWALLOWED_V.swap(false, Ordering::SeqCst) {
+            let last = LAST_WINV_DOWN_MS.load(Ordering::SeqCst);
+            let swallowed = WINV_SWALLOWED_V.swap(false, Ordering::SeqCst);
+            if swallowed && now.saturating_sub(last) < 2000 {
                 return LRESULT(1);
             }
             return CallNextHookEx(hhk, n_code, w_param, l_param);
         }
 
         if is_keydown {
-            let win_down = LWIN_DOWN.load(Ordering::SeqCst)
-                || RWIN_DOWN.load(Ordering::SeqCst)
-                || is_vk_down(VK_LWIN)
-                || is_vk_down(VK_RWIN);
+            // Query live OS key state directly — NEVER rely on cached Win booleans
+            // that can stick `true` if a WM_KEYUP was missed across elevated windows.
+            let win_down = is_vk_down(VK_LWIN) || is_vk_down(VK_RWIN);
+            if !win_down {
+                WINV_SWALLOWED_V.store(false, Ordering::SeqCst);
+                SUPPRESS_WIN_RELEASE.store(false, Ordering::SeqCst);
+                return CallNextHookEx(hhk, n_code, w_param, l_param);
+            }
+
             let ctrl_down =
                 is_vk_down(VK_CONTROL) || is_vk_down(VK_LCONTROL) || is_vk_down(VK_RCONTROL);
             let alt_down = is_vk_down(VK_MENU) || is_vk_down(VK_LMENU) || is_vk_down(VK_RMENU);
+            let shift_down =
+                is_vk_down(VK_SHIFT) || is_vk_down(VK_LSHIFT) || is_vk_down(VK_RSHIFT);
 
-            if win_down && !ctrl_down && !alt_down {
-                // Swallow auto-repeat 'V' keydowns without re-triggering the callback.
+            if !ctrl_down && !alt_down && !shift_down {
+                let last_down = LAST_WINV_DOWN_MS.load(Ordering::SeqCst);
+                let last_trigger = LAST_V_TRIGGER_MS.load(Ordering::SeqCst);
+
+                // Auto-expire stale swallowed flag if a previous V keyup was dropped on focus change.
                 if WINV_SWALLOWED_V.load(Ordering::SeqCst) {
+                    if now.saturating_sub(last_down) < SWALLOW_EXPIRE_MS {
+                        return LRESULT(1);
+                    }
+                    WINV_SWALLOWED_V.store(false, Ordering::SeqCst);
+                }
+
+                // Short debounce to suppress OS auto-repeat while still letting a 2nd Win+V close immediately.
+                if now.saturating_sub(last_trigger) < REPEAT_SUPPRESS_MS {
                     return LRESULT(1);
                 }
 
                 if HOOK_ENABLED.load(Ordering::SeqCst) {
+                    LAST_WINV_DOWN_MS.store(now, Ordering::SeqCst);
+                    LAST_V_TRIGGER_MS.store(now, Ordering::SeqCst);
                     SUPPRESS_WIN_RELEASE.store(true, Ordering::SeqCst);
                     WINV_SWALLOWED_V.store(true, Ordering::SeqCst);
 
-                    // Cancel Start Menu activation immediately while Win is still held.
                     send_dummy_mask_key();
                     trigger_async();
                     return LRESULT(1);
@@ -355,8 +375,6 @@ unsafe fn is_vk_down(vk: VIRTUAL_KEY) -> bool {
     (GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000) != 0
 }
 
-/// Injects a harmless unassigned `0xFF` key down+up pair tagged with
-/// `SELF_EXTRA_INFO` so Windows suppresses Start Menu activation on Win release.
 unsafe fn send_dummy_mask_key() {
     let inputs = [
         INPUT {
@@ -390,7 +408,6 @@ unsafe fn send_dummy_mask_key() {
 
 #[inline]
 fn trigger_async() {
-    // Non-blocking `try_lock` + `try_send` keeps hook execution strictly <1ms.
     if let Ok(guard) = DISPATCH_TX.try_lock() {
         if let Some(tx) = guard.as_ref() {
             let _ = tx.try_send(());
@@ -405,8 +422,7 @@ fn clear_dispatch_tx() {
 }
 
 fn reset_key_state() {
-    LWIN_DOWN.store(false, Ordering::SeqCst);
-    RWIN_DOWN.store(false, Ordering::SeqCst);
     SUPPRESS_WIN_RELEASE.store(false, Ordering::SeqCst);
     WINV_SWALLOWED_V.store(false, Ordering::SeqCst);
+    LAST_WINV_DOWN_MS.store(0, Ordering::SeqCst);
 }

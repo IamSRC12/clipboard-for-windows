@@ -1,26 +1,36 @@
 import { useEffect, useRef } from "react";
 import { Clipboard } from "lucide-react";
-import type { ClipItem } from "../types";
+import type { CategoryItem, ClipItem } from "../types";
 import { ClipRow } from "./ClipRow";
 
 export interface ClipListProps {
   items: ClipItem[];
+  customCategories: CategoryItem[];
+  nowTick: number;
+  imageHoverDelayMs?: number;
+  onImageHoverPreview?: (item: ClipItem) => void;
   activeIndex: number;
   onSelectIndex: (index: number) => void;
   onPaste: (id: number) => void;
   onCopy: (id: number) => void;
   onTogglePin: (id: number) => void;
+  onSetCategory: (id: number, categorySlug: string) => void;
   onDelete: (id: number) => void;
   emptyMessage?: string;
 }
 
 export function ClipList({
   items,
+  customCategories,
+  nowTick,
+  imageHoverDelayMs,
+  onImageHoverPreview,
   activeIndex,
   onSelectIndex,
   onPaste,
   onCopy,
   onTogglePin,
+  onSetCategory,
   onDelete,
   emptyMessage,
 }: ClipListProps): JSX.Element {
@@ -62,10 +72,15 @@ export function ClipList({
           <ClipRow
             item={item}
             isActive={index === activeIndex}
+            customCategories={customCategories}
+            nowTick={nowTick}
+            imageHoverDelayMs={imageHoverDelayMs}
+            onImageHoverPreview={onImageHoverPreview}
             onSelect={() => onSelectIndex(index)}
             onPaste={() => onPaste(item.id)}
             onCopy={() => onCopy(item.id)}
             onTogglePin={() => onTogglePin(item.id)}
+            onSetCategory={(slug) => onSetCategory(item.id, slug)}
             onDelete={() => onDelete(item.id)}
           />
         </div>
