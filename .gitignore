@@ -1,0 +1,33 @@
+# Personal runtime & clipboard data — NEVER commit
+data/
+**/data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+ms_clipboard_backup.json
+*backup*.json
+*.log
+stderr.log
+stdout.log
+
+# Dependencies & build outputs
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+
+# Packaged release artifacts (attached via GitHub Releases, not git history)
+*.exe
+*.msi
+*.zip
+*.sha256
+SHA256SUMS.txt
+
+# Environment & OS files
+.env
+.env.*
+.DS_Store
+Thumbs.db
+desktop.ini
