@@ -31,12 +31,13 @@ use crate::storage::Storage;
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const RUN_VALUE_NAME: PCWSTR = w!("ClipboardForWindows");
 const DWMWA_USE_IMMERSIVE_DARK_MODE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(20);
+const DWMWA_SYSTEMBACKDROP_TYPE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(38);
+const DWMSBT_NONE: u32 = 1;
+const DWMSBT_TRANSIENTWINDOW: u32 = 3;
 
 const POPUP_EDGE_MARGIN_PX: i32 = 8;
 const POPUP_CURSOR_OFFSET_PX: i32 = 6;
 
-/// Guards programmatic move/resize calls so `WindowEvent::Moved`/`Resized` only
-/// persist actual user drags and resizes.
 static PROGRAMMATIC_BOUNDS_UPDATE: AtomicBool = AtomicBool::new(false);
 static POPUP_VISIBLE: AtomicBool = AtomicBool::new(false);
 
@@ -74,12 +75,20 @@ pub fn match_category_rule(kind: ClipKind, text: &str, rules: &[CategoryRule]) -
             continue;
         }
         if let Some(min) = rule.min_chars {
-            if char_len < min {
+            if rule.strict_bounds {
+                if char_len <= min {
+                    continue;
+                }
+            } else if char_len < min {
                 continue;
             }
         }
         if let Some(max) = rule.max_chars {
-            if char_len > max {
+            if rule.strict_bounds {
+                if char_len >= max {
+                    continue;
+                }
+            } else if char_len > max {
                 continue;
             }
         }
@@ -94,39 +103,92 @@ pub fn match_category_rule(kind: ClipKind, text: &str, rules: &[CategoryRule]) -
     None
 }
 
+/// Applies true transparent glass (default) or native Windows 11 Acrylic backdrop.
+///
+/// Why this fixes opaque "translucent" mode:
+/// Legacy `window_vibrancy::apply_acrylic` (`SetWindowCompositionAttribute`) paints a
+/// solid opaque surface on many Windows 11 builds/drivers or when Transparency Effects
+/// are disabled, and stacks an extra tint on top of CSS alpha. With `glass_blur == false`,
+/// we clear DWM backdrop (`DWMSBT_NONE`) and set WebView2 background to `(0, 0, 0, 0)` so
+/// CSS alpha renders with guaranteed true see-through transparency across all Windows 10/11 PCs.
 pub fn apply_backdrop_for_settings(
     window: &tauri::WebviewWindow,
     theme: &str,
     dark_mode: bool,
+    glass_blur: bool,
     translucency: u8,
 ) {
     let _ = window_vibrancy::clear_mica(window);
     let _ = window_vibrancy::clear_acrylic(window);
 
     let effective_dark = theme == "dark" || (theme == "translucent" && dark_mode);
-    let t = translucency.clamp(15, 96);
+    let t = translucency.clamp(8, 96);
+
+    let hwnd_opt = window
+        .hwnd()
+        .ok()
+        .map(|h| HWND(h.0 as *mut core::ffi::c_void));
 
     if theme == "translucent" {
         let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
-        // Native Windows 11/10 Acrylic samples live windows behind floating popups.
-        // Scale alpha gently so low translucency values reveal the real background clearly.
-        let alpha = ((t as f32 / 100.0) * 150.0).round().clamp(18.0, 185.0) as u8;
-        let tint = if effective_dark {
-            (18, 22, 32, alpha)
-        } else {
-            (242, 246, 252, alpha)
-        };
-        if window_vibrancy::apply_acrylic(window, Some(tint)).is_err() {
-            let _ = window_vibrancy::apply_mica(window, Some(effective_dark));
+
+        if glass_blur {
+            // Prefer native Windows 11 Acrylic (DWMSBT_TRANSIENTWINDOW); fall back to legacy Win10 Acrylic.
+            let win11_ok = hwnd_opt
+                .map(|hwnd| unsafe {
+                    let backdrop = DWMSBT_TRANSIENTWINDOW;
+                    DwmSetWindowAttribute(
+                        hwnd,
+                        DWMWA_SYSTEMBACKDROP_TYPE,
+                        &backdrop as *const _ as *const core::ffi::c_void,
+                        std::mem::size_of_val(&backdrop) as u32,
+                    )
+                    .is_ok()
+                })
+                .unwrap_or(false);
+
+            if !win11_ok {
+                let alpha = ((t as f32 / 100.0) * 110.0).round().clamp(10.0, 140.0) as u8;
+                let tint = if effective_dark {
+                    (18, 22, 32, alpha)
+                } else {
+                    (242, 246, 252, alpha)
+                };
+                let _ = window_vibrancy::apply_acrylic(window, Some(tint));
+            }
+        } else if let Some(hwnd) = hwnd_opt {
+            // Pure see-through transparency: disable DWM backdrop tint so WebView2's alpha
+            // composites directly over underlying windows at the exact slider opacity.
+            let backdrop = DWMSBT_NONE;
+            unsafe {
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_SYSTEMBACKDROP_TYPE,
+                    &backdrop as *const _ as *const core::ffi::c_void,
+                    std::mem::size_of_val(&backdrop) as u32,
+                );
+            }
         }
-    } else if effective_dark {
-        let _ = window.set_background_color(Some(tauri::window::Color(20, 24, 33, 255)));
     } else {
-        let _ = window.set_background_color(Some(tauri::window::Color(246, 248, 252, 255)));
+        if let Some(hwnd) = hwnd_opt {
+            let backdrop = DWMSBT_NONE;
+            unsafe {
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_SYSTEMBACKDROP_TYPE,
+                    &backdrop as *const _ as *const core::ffi::c_void,
+                    std::mem::size_of_val(&backdrop) as u32,
+                );
+            }
+        }
+        if effective_dark {
+            let _ = window.set_background_color(Some(tauri::window::Color(20, 24, 33, 255)));
+        } else {
+            let _ = window.set_background_color(Some(tauri::window::Color(246, 248, 252, 255)));
+        }
     }
 
-    if let Ok(tauri_hwnd) = window.hwnd() {
-        let hwnd = HWND(tauri_hwnd.0 as *mut core::ffi::c_void);
+    if let Some(hwnd) = hwnd_opt {
         let corner = DWMWCP_ROUND;
         let dark_val: u32 = if effective_dark { 1 } else { 0 };
         unsafe {
@@ -186,7 +248,6 @@ fn set_startup_registry(enabled: bool) -> Result<(), String> {
     }
 }
 
-/// Shared application state managed by Tauri.
 pub struct AppState {
     pub config: Mutex<AppConfig>,
     pub storage: Storage,
@@ -195,7 +256,6 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Cleanly stops background monitor and Win+V hook threads, and saves config.
     pub fn stop_background_services(&self) {
         if let Ok(cfg) = self.config.lock() {
             let _ = cfg.save();
@@ -217,7 +277,6 @@ pub fn is_programmatic_bounds_update() -> bool {
     PROGRAMMATIC_BOUNDS_UPDATE.load(Ordering::SeqCst)
 }
 
-/// Records an updated logical window size in memory (persisted on hide/exit).
 pub fn record_user_resize(app: &AppHandle, logical_w: u32, logical_h: u32) {
     if is_programmatic_bounds_update() {
         return;
@@ -233,7 +292,6 @@ pub fn record_user_resize(app: &AppHandle, logical_w: u32, logical_h: u32) {
     }
 }
 
-/// Records a user-dragged physical window position in memory (persisted on hide/exit).
 pub fn record_user_move(app: &AppHandle, phys_x: i32, phys_y: i32) {
     if is_programmatic_bounds_update() {
         return;
@@ -246,9 +304,6 @@ pub fn record_user_move(app: &AppHandle, phys_x: i32, phys_y: i32) {
     }
 }
 
-/// Applies the saved custom size, positions the popup at the user's dragged position
-/// (if set and on a connected monitor) or near the cursor clamped to the work area,
-/// shows/focuses it, and emits `"popup-shown"`.
 pub fn position_and_show_near_cursor(app: &AppHandle) {
     paste_engine::capture_current_external_foreground();
 
@@ -351,7 +406,6 @@ pub fn position_and_show_near_cursor(app: &AppHandle) {
     let _ = window.emit("popup-shown", ());
 }
 
-/// Resets saved custom window size & dragged position back to defaults (540x410 near cursor).
 pub fn reset_window_bounds_internal(app: &AppHandle) {
     if let Some(state) = app.try_state::<AppState>() {
         if let Ok(mut cfg) = state.config.lock() {
@@ -375,8 +429,6 @@ pub fn reset_window_bounds_internal(app: &AppHandle) {
     }
 }
 
-/// Hides the main popup window, persists any updated size/position, clears transient
-/// hotkey chord state, and emits `"popup-hidden"`.
 pub fn hide_popup(app: &AppHandle) {
     hotkey_winv::clear_transient_state();
     POPUP_VISIBLE.store(false, Ordering::SeqCst);
@@ -580,6 +632,16 @@ pub fn delete_category(
 }
 
 #[tauri::command]
+pub fn restore_default_categories(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<CategoryItem>, String> {
+    let cats = state.storage.restore_default_categories()?;
+    emit_clipboard_updated(&app);
+    Ok(cats)
+}
+
+#[tauri::command]
 pub fn hide_window(app: AppHandle) -> Result<(), String> {
     hide_popup(&app);
     Ok(())
@@ -621,6 +683,7 @@ pub fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
     Ok(AppSettings {
         theme: cfg.theme.clone(),
         dark_mode: cfg.dark_mode,
+        glass_blur: cfg.glass_blur,
         accent_color: cfg.accent_color.clone(),
         translucency: cfg.translucency,
         winv_enabled: hotkey_winv::is_hook_enabled(),
@@ -648,14 +711,19 @@ pub fn update_settings(
     } else {
         settings.dark_mode
     };
-    let translucency = settings.translucency.clamp(15, 96);
+    let glass_blur = theme == "translucent" && settings.glass_blur;
+    let translucency = settings.translucency.clamp(8, 96);
     let accent_color = if settings.accent_color.starts_with('#') && settings.accent_color.len() == 7 {
         settings.accent_color.clone()
     } else {
         "#2563eb".to_string()
     };
     let max_history_items = settings.max_history_items.clamp(100, 50_000);
-    let image_hover_delay_ms = settings.image_hover_delay_ms.clamp(500, 15_000);
+    let image_hover_delay_ms = if settings.image_hover_delay_ms == 0 {
+        0
+    } else {
+        settings.image_hover_delay_ms.clamp(500, 15_000)
+    };
 
     let _ = set_startup_registry(settings.start_with_windows);
     hotkey_winv::set_hook_enabled(settings.winv_enabled);
@@ -663,6 +731,7 @@ pub fn update_settings(
     let updated = AppSettings {
         theme: theme.clone(),
         dark_mode,
+        glass_blur,
         accent_color: accent_color.clone(),
         translucency,
         winv_enabled: settings.winv_enabled,
@@ -679,6 +748,7 @@ pub fn update_settings(
             .map_err(|_| "Failed to lock config".to_string())?;
         cfg.theme = updated.theme.clone();
         cfg.dark_mode = updated.dark_mode;
+        cfg.glass_blur = updated.glass_blur;
         cfg.accent_color = updated.accent_color.clone();
         cfg.translucency = updated.translucency;
         cfg.winv_enabled = updated.winv_enabled;
@@ -690,7 +760,13 @@ pub fn update_settings(
     }
 
     if let Some(window) = app.get_webview_window("main") {
-        apply_backdrop_for_settings(&window, &updated.theme, updated.dark_mode, updated.translucency);
+        apply_backdrop_for_settings(
+            &window,
+            &updated.theme,
+            updated.dark_mode,
+            updated.glass_blur,
+            updated.translucency,
+        );
         let _ = window.emit("settings-updated", &updated);
     }
 
@@ -715,7 +791,7 @@ pub fn apply_category_rules_now(app: AppHandle, state: State<'_, AppState>) -> R
     let clips = state.storage.list_clips(&ClipQuery {
         search: None,
         category: None,
-        limit: Some(5000),
+        limit: Some(10_000),
         offset: Some(0),
     })?;
 

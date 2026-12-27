@@ -4,6 +4,9 @@ import type { ClipItem } from "../types";
 
 export interface PinnedStripProps {
   items: ClipItem[];
+  imageHoverDelayMs?: number;
+  onImageHoverPreview?: (item: ClipItem) => void;
+  onImageHoverCancel?: () => void;
   onPaste: (id: number) => void;
   onUnpin: (id: number) => void;
   onEditLabel?: (id: number, label: string | null) => void;
@@ -98,6 +101,9 @@ function derivePinSubtitle(item: ClipItem): string {
 
 export function PinnedStrip({
   items,
+  imageHoverDelayMs = 5000,
+  onImageHoverPreview,
+  onImageHoverCancel,
   onPaste,
   onUnpin,
   onEditLabel,
@@ -106,6 +112,7 @@ export function PinnedStrip({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const editInputRef = useRef<HTMLInputElement | null>(null);
   const cancelEditRef = useRef(false);
+  const hoverTimerRef = useRef<number | null>(null);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [draftLabel, setDraftLabel] = useState("");
   const [draggingId, setDraggingId] = useState<number | null>(null);
@@ -123,6 +130,15 @@ export function PinnedStrip({
   const onReorderRef = useRef(onReorder);
   onReorderRef.current = onReorder;
 
+  const clearHoverTimer = () => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => clearHoverTimer, []);
+
   useEffect(() => {
     const handleMove = (e: PointerEvent) => {
       const drag = dragRef.current;
@@ -131,6 +147,7 @@ export function PinnedStrip({
         if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < 6) {
           return;
         }
+        clearHoverTimer();
         drag.moved = true;
         setDraggingId(drag.id);
       }
@@ -214,6 +231,7 @@ export function PinnedStrip({
   }
 
   const startEdit = (item: ClipItem) => {
+    clearHoverTimer();
     cancelEditRef.current = false;
     setDraftLabel(item.pin_label ?? derivePinTitle(item));
     setEditingId(item.id);
@@ -274,31 +292,34 @@ export function PinnedStrip({
                 overId: item.id,
               };
             }}
+            onMouseEnter={() => {
+              if (item.kind !== "image" || !onImageHoverPreview || imageHoverDelayMs <= 0) return;
+              clearHoverTimer();
+              hoverTimerRef.current = window.setTimeout(() => {
+                hoverTimerRef.current = null;
+                onImageHoverPreview(item);
+              }, imageHoverDelayMs);
+            }}
+            onMouseLeave={() => {
+              clearHoverTimer();
+              onImageHoverCancel?.();
+            }}
             onClick={() => {
+              clearHoverTimer();
               if (suppressClickRef.current) return;
               if (!isEditing) onPaste(item.id);
             }}
             onKeyDown={(e) => handleCardKeyDown(e, item.id)}
-            title={item.kind === "image" ? subtitle : item.content_text}
+            title={item.kind === "image" ? `${subtitle} (hover ${Math.round(imageHoverDelayMs / 1000)}s to preview)` : item.content_text}
             className={`group relative flex flex-col justify-center min-w-[138px] max-w-[170px] h-[52px] shrink-0 px-2.5 py-1.5 rounded-[9px] border text-left select-none transition-all duration-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)] ${
+              isOver ? "pin-card-over ring-2 ring-[var(--cfw-accent)]" : "pin-card"
+            } ${
               isDragging
                 ? "opacity-55 scale-[0.97] cursor-grabbing"
                 : onReorder
                   ? "cursor-grab active:cursor-grabbing"
                   : "cursor-pointer"
-            } ${isOver ? "ring-2 ring-[var(--cfw-accent)]" : ""}`}
-            style={{
-              background: isOver ? "var(--cfw-surface-active)" : "var(--cfw-surface)",
-              borderColor: isOver ? "var(--cfw-accent)" : "var(--cfw-border)",
-            }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.background = "var(--cfw-surface-hover)";
-              e.currentTarget.style.borderColor = "var(--cfw-border-strong)";
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.background = "var(--cfw-surface)";
-              e.currentTarget.style.borderColor = "var(--cfw-border)";
-            }}
+            }`}
           >
             {isEditing ? (
               <div
@@ -333,7 +354,7 @@ export function PinnedStrip({
                         cancelEdit();
                       }
                     }}
-                    className="w-full min-w-0 h-[20px] px-1 text-[11.5px] font-semibold rounded bg-white/85 border outline-none focus:ring-1 focus:ring-[var(--cfw-accent)]"
+                    className="w-full min-w-0 h-[20px] px-1 text-[11.5px] font-semibold rounded bg-[var(--cfw-flyout-bg)] border outline-none focus:ring-1 focus:ring-[var(--cfw-accent)]"
                     style={{
                       color: "var(--cfw-text-primary)",
                       borderColor: "var(--cfw-border-strong)",
@@ -372,12 +393,9 @@ export function PinnedStrip({
                 </span>
 
                 <div
-                  className="absolute top-1 right-1 flex items-center gap-0.5 rounded-[5px] p-[1px] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-100"
-                  style={{
-                    background: "rgba(255, 255, 255, 0.88)",
-                    boxShadow: "0 1px 2px rgba(15, 23, 42, 0.08)",
-                  }}
+                  className="absolute top-1 right-1 flex items-center gap-0.5 rounded-[5px] border border-[var(--cfw-border)] bg-[var(--cfw-flyout-bg)] p-[1px] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-100"
                   onClick={(e) => e.stopPropagation()}
+                  onMouseEnter={clearHoverTimer}
                 >
                   {onEditLabel && (
                     <button
@@ -388,7 +406,7 @@ export function PinnedStrip({
                         e.stopPropagation();
                         startEdit(item);
                       }}
-                      className="w-[18px] h-[18px] rounded-[4px] flex items-center justify-center cursor-pointer transition-colors hover:bg-slate-900/10 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--cfw-accent)]"
+                      className="w-[18px] h-[18px] rounded-[4px] flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--cfw-surface-hover)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--cfw-accent)]"
                       style={{ color: "var(--cfw-text-secondary)" }}
                     >
                       <Pencil size={10} strokeWidth={2} />
@@ -402,7 +420,7 @@ export function PinnedStrip({
                       e.stopPropagation();
                       onUnpin(item.id);
                     }}
-                    className="w-[18px] h-[18px] rounded-[4px] flex items-center justify-center cursor-pointer transition-colors hover:bg-red-500/10 hover:text-[#DC2626] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--cfw-accent)]"
+                    className="w-[18px] h-[18px] rounded-[4px] flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--cfw-danger-soft)] hover:text-[var(--cfw-danger)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--cfw-accent)]"
                     style={{ color: "var(--cfw-text-secondary)" }}
                   >
                     <X size={11} strokeWidth={2.2} />

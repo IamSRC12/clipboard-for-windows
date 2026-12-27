@@ -11,6 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const DEFAULT_LIST_LIMIT: i64 = 200;
 const MAX_LIST_LIMIT: i64 = 10_000;
 const META_MIGRATION_REPORT: &str = "ms_migration_report";
+const META_CATEGORIES_SEEDED: &str = "categories_seeded_v1";
 
 const CLIP_SELECT_COLS: &str = "c.id, c.kind, c.content_text, c.preview_text, c.pin_label, \
     c.category, c.source_app, c.source_title, c.sha256_hash, c.is_pinned, c.pin_order, \
@@ -125,14 +126,6 @@ CREATE TABLE IF NOT EXISTS categories (
     sort_order INTEGER NOT NULL
 );
 
-INSERT OR IGNORE INTO categories (name, slug, is_builtin, sort_order) VALUES
-    ('All', 'all', 1, 0),
-    ('Pinned', 'pinned', 1, 1),
-    ('Text', 'text', 1, 2),
-    ('Links', 'links', 1, 3),
-    ('Code', 'code', 1, 4),
-    ('Images', 'images', 1, 5);
-
 CREATE TABLE IF NOT EXISTS app_meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -174,6 +167,32 @@ impl Storage {
 
         conn.execute_batch(SCHEMA_SQL)
             .map_err(|e| format!("Failed to initialize database schema: {e}"))?;
+
+        // Always guarantee root 'all' category exists, and seed other built-ins ONLY ONCE
+        // so deleted built-in categories stay deleted across restarts.
+        conn.execute(
+            "INSERT OR IGNORE INTO categories (name, slug, is_builtin, sort_order) VALUES ('All', 'all', 1, 0)",
+            [],
+        )
+        .map_err(|e| format!("Failed to ensure root category: {e}"))?;
+
+        let seeded: Option<String> = conn
+            .query_row(
+                "SELECT value FROM app_meta WHERE key = ?1",
+                params![META_CATEGORIES_SEEDED],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("Failed to check categories seed flag: {e}"))?;
+
+        if seeded.is_none() {
+            seed_default_categories_conn(&conn)?;
+            conn.execute(
+                "INSERT OR REPLACE INTO app_meta (key, value) VALUES (?1, '1')",
+                params![META_CATEGORIES_SEEDED],
+            )
+            .map_err(|e| format!("Failed to persist categories seed flag: {e}"))?;
+        }
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -396,15 +415,17 @@ impl Storage {
         params_vec.push(Value::Integer(offset));
         let offset_idx = params_vec.len();
 
-        let is_pinned_tab = query
+        let cat_norm = query
             .category
             .as_deref()
-            .map(|c| c.trim().eq_ignore_ascii_case("pinned"))
-            .unwrap_or(false);
-        let order_clause = if is_pinned_tab {
+            .map(|c| c.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        let order_clause = if cat_norm == "pinned" {
             "ORDER BY c.pin_order ASC, c.updated_at DESC, c.id DESC"
+        } else if cat_norm.is_empty() || cat_norm == "all" {
+            "ORDER BY c.is_pinned DESC, CASE WHEN c.is_pinned = 1 THEN c.pin_order ELSE 0 END ASC, c.updated_at DESC, c.id DESC"
         } else {
-            "ORDER BY c.updated_at DESC, c.id DESC"
+            "ORDER BY c.is_pinned DESC, CASE WHEN c.is_pinned = 1 THEN c.pin_order ELSE 0 END ASC, c.updated_at DESC, c.id DESC"
         };
 
         let sql = format!(
@@ -727,43 +748,44 @@ impl Storage {
         })
     }
 
-    /// Deletes a custom category, refusing built-in categories and resetting affected clips
-    /// back to their default kind category (`text`, `links`, `code`, or `images`).
+    /// Deletes any category (prebuilt or custom) except the permanent root `'all'` category.
+    /// Affected clips are reassigned cleanly so no clip data is ever lost.
     pub fn delete_category(&self, slug: &str) -> Result<(), String> {
         let cleaned = slug.trim().to_ascii_lowercase();
         if cleaned.is_empty() {
             return Err("Category slug cannot be empty".to_string());
         }
+        if cleaned == "all" {
+            return Err("Cannot delete the 'All' category".to_string());
+        }
 
         let mut conn = self.lock()?;
-        let is_builtin: Option<i64> = conn
+        let exists: Option<i64> = conn
             .query_row(
-                "SELECT is_builtin FROM categories WHERE slug = ?1",
+                "SELECT id FROM categories WHERE slug = ?1",
                 params![cleaned],
                 |r| r.get(0),
             )
             .optional()
             .map_err(|e| format!("Failed to look up category '{cleaned}': {e}"))?;
 
-        match is_builtin {
-            None => return Err(format!("Category '{cleaned}' not found")),
-            Some(flag) if flag != 0 => {
-                return Err(format!("Cannot delete built-in category '{cleaned}'"))
-            }
-            Some(_) => {}
+        if exists.is_none() {
+            return Err(format!("Category '{cleaned}' not found"));
         }
 
         let tx = conn
             .transaction()
             .map_err(|e| format!("Failed to start category delete transaction: {e}"))?;
 
+        // Reassign clips whose category matches the deleted slug (fallback to 'all' if kind's default was deleted)
         tx.execute(
             "UPDATE clips
-             SET category = CASE kind
-                 WHEN 'link' THEN 'links'
-                 WHEN 'code' THEN 'code'
-                 WHEN 'image' THEN 'images'
-                 ELSE 'text'
+             SET category = CASE
+                 WHEN kind = 'link' AND ?1 != 'links' THEN 'links'
+                 WHEN kind = 'code' AND ?1 != 'code' THEN 'code'
+                 WHEN kind = 'image' AND ?1 != 'images' THEN 'images'
+                 WHEN ?1 != 'text' THEN 'text'
+                 ELSE 'all'
              END
              WHERE category = ?1",
             params![cleaned],
@@ -776,6 +798,15 @@ impl Storage {
         tx.commit()
             .map_err(|e| format!("Failed to commit category deletion: {e}"))?;
         Ok(())
+    }
+
+    /// Restores any deleted built-in categories (`All`, `Pinned`, `Text`, `Links`, `Code`, `Images`).
+    pub fn restore_default_categories(&self) -> Result<Vec<CategoryItem>, String> {
+        {
+            let conn = self.lock()?;
+            seed_default_categories_conn(&conn)?;
+        }
+        self.list_categories()
     }
 
     pub fn get_meta(&self, key: &str) -> Result<Option<String>, String> {
@@ -845,6 +876,19 @@ impl Storage {
 
         Ok(deleted)
     }
+}
+
+fn seed_default_categories_conn(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "INSERT OR IGNORE INTO categories (name, slug, is_builtin, sort_order) VALUES
+            ('All', 'all', 1, 0),
+            ('Pinned', 'pinned', 1, 1),
+            ('Text', 'text', 1, 2),
+            ('Links', 'links', 1, 3),
+            ('Code', 'code', 1, 4),
+            ('Images', 'images', 1, 5);",
+    )
+    .map_err(|e| format!("Failed to seed default categories: {e}"))
 }
 
 pub fn default_category_for_kind(kind: ClipKind) -> &'static str {
@@ -1223,7 +1267,14 @@ mod tests {
         assert!(!cat.is_builtin);
         assert!(storage.create_category("Work Snippets").is_err());
         assert!(storage.create_category("   ").is_err());
-        assert!(storage.delete_category("pinned").is_err());
+        assert!(storage.delete_category("all").is_err());
+        // Built-in categories other than 'all' CAN now be deleted and stay deleted across reopens
+        storage.delete_category("pinned").expect("delete builtin pinned");
+        assert!(!storage.list_categories().expect("cats").iter().any(|c| c.slug == "pinned"));
+        let reopened = Storage::open(&tmp.db_path).expect("reopen");
+        assert!(!reopened.list_categories().expect("cats").iter().any(|c| c.slug == "pinned"));
+        reopened.restore_default_categories().expect("restore defaults");
+        assert!(reopened.list_categories().expect("cats").iter().any(|c| c.slug == "pinned"));
 
         let mut clip_in = text_clip("SELECT * FROM users;", "h-sql");
         clip_in.kind = ClipKind::Code;

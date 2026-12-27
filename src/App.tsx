@@ -16,6 +16,7 @@ import {
   pasteClip,
   reorderPinned,
   resetWindowBounds,
+  restoreDefaultCategories,
   restoreMsClipboard,
   setClipCategory,
   togglePin,
@@ -35,8 +36,9 @@ import type { AppSettings, CategoryItem, ClipItem } from "./types";
 const DEFAULT_SETTINGS: AppSettings = {
   theme: "translucent",
   dark_mode: false,
+  glass_blur: false,
   accent_color: "#2563eb",
-  translucency: 48,
+  translucency: 42,
   winv_enabled: true,
   start_with_windows: false,
   max_history_items: 5000,
@@ -52,10 +54,16 @@ function applyThemeToDocument(settings: AppSettings): void {
   root.setAttribute("data-theme", settings.theme);
   root.setAttribute("data-mode", effectiveDark ? "dark" : "light");
   root.style.setProperty("--cfw-accent", settings.accent_color);
-  root.style.setProperty(
-    "--cfw-shell-alpha",
-    String(Math.min(0.96, Math.max(0.12, (settings.translucency / 100) * 0.72))),
-  );
+
+  const raw = Math.min(0.96, Math.max(0.08, settings.translucency / 100));
+  // When Windows Acrylic blur is enabled, keep CSS alpha lower so blur shows through cleanly.
+  const shellAlpha = settings.glass_blur ? Math.max(0.06, raw * 0.52) : raw;
+  const surfaceAlpha = Math.min(0.92, Math.max(0.14, raw * 0.85));
+  const surfaceHoverAlpha = Math.min(0.96, surfaceAlpha + 0.18);
+
+  root.style.setProperty("--cfw-shell-alpha", shellAlpha.toFixed(3));
+  root.style.setProperty("--cfw-surface-alpha", surfaceAlpha.toFixed(3));
+  root.style.setProperty("--cfw-surface-hover-alpha", surfaceHoverAlpha.toFixed(3));
 }
 
 interface ToastState {
@@ -95,16 +103,16 @@ export default function App() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
   const requestIdRef = useRef<number>(0);
+  const previewReqRef = useRef<number>(0);
   const queryRef = useRef({ search: "", category: "all" });
 
   queryRef.current = { search, category: selectedCategory };
 
-  const customCategories = useMemo(
-    () => categories.filter((c) => !c.is_builtin),
+  const assignableCategories = useMemo(
+    () => categories.filter((c) => c.slug !== "all" && c.slug !== "pinned"),
     [categories],
   );
 
-  // Keep relative timestamps fresh while the overlay stays open
   useEffect(() => {
     const interval = window.setInterval(() => {
       setNowTick(Date.now());
@@ -176,7 +184,6 @@ export default function App() {
       .catch(() => {});
   }, []);
 
-  // Initial load + query change sync (debounced for typing)
   useEffect(() => {
     if (!isTauriRuntime()) return;
     const delay = search.length > 0 ? 85 : 0;
@@ -186,7 +193,6 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [search, selectedCategory, refreshSnapshot]);
 
-  // Tauri window & clipboard events (NO blur auto-hide: close strictly via X, Win+V, Esc, or paste)
   useEffect(() => {
     if (!isTauriRuntime()) return;
     const unlisteners: UnlistenFn[] = [];
@@ -220,6 +226,7 @@ export default function App() {
       unlisteners.push(u2);
 
       const u3 = await listen("popup-hidden", () => {
+        previewReqRef.current++;
         setClearMenuOpen(false);
         setAddMenuOpen(false);
         setSettingsOpen(false);
@@ -258,9 +265,11 @@ export default function App() {
   }, [refreshSnapshot, showToast]);
 
   const handleClose = useCallback(() => {
+    previewReqRef.current++;
     setClearMenuOpen(false);
     setAddMenuOpen(false);
     setSettingsOpen(false);
+    setPreviewImage(null);
     if (!isTauriRuntime()) return;
     void hideWindow().catch((error) => {
       showToast(getErrorMessage(error), "error");
@@ -319,29 +328,33 @@ export default function App() {
     }
   }, [refreshSnapshot, showToast]);
 
-  const handleImageHoverPreview = useCallback(
-    (item: ClipItem) => {
-      if (!isTauriRuntime()) {
+  const handleImageHoverCancel = useCallback(() => {
+    previewReqRef.current++;
+  }, []);
+
+  const handleImageHoverPreview = useCallback((item: ClipItem) => {
+    const reqToken = ++previewReqRef.current;
+    if (!isTauriRuntime()) {
+      if (item.thumb_data_url) {
+        setPreviewImage({ item, dataUrl: item.thumb_data_url });
+      }
+      return;
+    }
+    void getClipFullImage(item.id)
+      .then((fullUrl) => {
+        if (reqToken !== previewReqRef.current) return;
+        const url = fullUrl || item.thumb_data_url;
+        if (url) {
+          setPreviewImage({ item, dataUrl: url });
+        }
+      })
+      .catch(() => {
+        if (reqToken !== previewReqRef.current) return;
         if (item.thumb_data_url) {
           setPreviewImage({ item, dataUrl: item.thumb_data_url });
         }
-        return;
-      }
-      void getClipFullImage(item.id)
-        .then((fullUrl) => {
-          const url = fullUrl || item.thumb_data_url;
-          if (url) {
-            setPreviewImage({ item, dataUrl: url });
-          }
-        })
-        .catch(() => {
-          if (item.thumb_data_url) {
-            setPreviewImage({ item, dataUrl: item.thumb_data_url });
-          }
-        });
-    },
-    [],
-  );
+      });
+  }, []);
 
   const handleClearMenuOpenChange = useCallback((open: boolean) => {
     if (open) setAddMenuOpen(false);
@@ -400,14 +413,16 @@ export default function App() {
             (orderMap.get(a.id) ?? 999_999) - (orderMap.get(b.id) ?? 999_999),
         ),
       );
-      if (queryRef.current.category === "pinned") {
-        setClips((prev) =>
-          [...prev].sort(
+      setClips((prev) => {
+        const pinnedPart = prev
+          .filter((c) => c.is_pinned)
+          .sort(
             (a, b) =>
               (orderMap.get(a.id) ?? 999_999) - (orderMap.get(b.id) ?? 999_999),
-          ),
-        );
-      }
+          );
+        const unpinnedPart = prev.filter((c) => !c.is_pinned);
+        return [...pinnedPart, ...unpinnedPart];
+      });
       if (!isTauriRuntime()) return;
       void reorderPinned(orderedIds).catch((error) => {
         showToast(getErrorMessage(error), "error");
@@ -501,6 +516,7 @@ export default function App() {
           setSelectedCategory("all");
           setActiveIndex(0);
         }
+        showToast("Category deleted");
         await refreshSnapshot(search, nextCategory);
       } catch (error) {
         showToast(getErrorMessage(error), "error");
@@ -509,14 +525,25 @@ export default function App() {
     [refreshSnapshot, search, selectedCategory, showToast],
   );
 
+  const handleRestoreDefaultCategories = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      await restoreDefaultCategories();
+      showToast("Default categories restored");
+      await refreshSnapshot();
+    } catch (error) {
+      showToast(getErrorMessage(error), "error");
+    }
+  }, [refreshSnapshot, showToast]);
+
   const handleFocusSearch = useCallback(() => {
     searchInputRef.current?.focus();
     searchInputRef.current?.select();
   }, []);
 
-  // Esc closes an open popover first, otherwise immediately closes the window in 1 press.
   const handleEscape = useCallback(() => {
     if (previewImage) {
+      previewReqRef.current++;
       setPreviewImage(null);
       return;
     }
@@ -593,6 +620,7 @@ export default function App() {
           onClose={() => setSettingsOpen(false)}
           onCreateCategory={handleCreateCategory}
           onDeleteCategory={handleDeleteCategory}
+          onRestoreDefaultCategories={handleRestoreDefaultCategories}
           onApplyRulesNow={handleApplyRulesNow}
           onResetBounds={handleResetBounds}
           onOpenDataFolder={handleOpenDataFolder}
@@ -627,6 +655,9 @@ export default function App() {
             <div className="shrink-0 border-b border-[var(--cfw-border)] px-3.5 py-2">
               <PinnedStrip
                 items={pinned}
+                imageHoverDelayMs={settings.image_hover_delay_ms}
+                onImageHoverPreview={handleImageHoverPreview}
+                onImageHoverCancel={handleImageHoverCancel}
                 onPaste={handlePaste}
                 onUnpin={handleTogglePin}
                 onEditLabel={handleEditPinLabel}
@@ -638,11 +669,12 @@ export default function App() {
           <main className="slim-scroll flex-1 min-h-0 overflow-y-auto px-3.5 py-2">
             <ClipList
               items={clips}
-              customCategories={customCategories}
+              assignableCategories={assignableCategories}
               nowTick={nowTick}
               imageHoverDelayMs={settings.image_hover_delay_ms}
               onImageHoverPreview={handleImageHoverPreview}
-              allowReorder={selectedCategory === "pinned" && search.trim().length === 0}
+              onImageHoverCancel={handleImageHoverCancel}
+              allowReorder={search.trim().length === 0}
               onReorder={handleReorderPinned}
               activeIndex={activeIndex}
               onSelectIndex={setActiveIndex}
@@ -661,8 +693,11 @@ export default function App() {
         <div
           role="dialog"
           aria-label="Image preview"
-          onClick={() => setPreviewImage(null)}
-          className="absolute inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
+          onClick={() => {
+            previewReqRef.current++;
+            setPreviewImage(null);
+          }}
+          className="absolute inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -671,7 +706,7 @@ export default function App() {
             <img
               src={previewImage.dataUrl}
               alt={previewImage.item.preview_text}
-              className="max-h-[260px] max-w-full rounded-[8px] object-contain"
+              className="max-h-[calc(100vh-110px)] max-w-[calc(100vw-48px)] rounded-[8px] object-contain"
               draggable={false}
             />
             <div className="mt-2 flex items-center justify-between gap-2 px-1 text-[11.5px]">
@@ -706,7 +741,10 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setPreviewImage(null)}
+                  onClick={() => {
+                    previewReqRef.current++;
+                    setPreviewImage(null);
+                  }}
                   className="rounded-[6px] border border-[var(--cfw-border)] px-2 py-0.5 text-[var(--cfw-text-secondary)] hover:bg-[var(--cfw-surface-hover)]"
                 >
                   Close

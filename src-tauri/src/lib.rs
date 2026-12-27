@@ -16,7 +16,7 @@ use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS
 use windows::Win32::System::Threading::CreateMutexW;
 
 use crate::commands::AppState;
-use crate::config::AppConfig;
+use crate::config::{AppConfig, DEFAULT_MAX_HISTORY_ITEMS};
 use crate::storage::Storage;
 
 struct SingleInstanceGuard(HANDLE);
@@ -48,7 +48,6 @@ fn acquire_single_instance() -> Option<SingleInstanceGuard> {
 }
 
 pub fn run() {
-    // Enforce single instance so duplicate Win+V hooks or clipboard monitors never spawn.
     let Some(_instance_guard) = acquire_single_instance() else {
         eprintln!("Clipboard for Windows is already running. Press Win+V to open it.");
         return;
@@ -57,7 +56,7 @@ pub fn run() {
     let config = AppConfig::load_or_default();
     let storage = Storage::open(&config.db_path()).expect("failed to open clipboard SQLite database");
 
-    // Run one-time MS Clipboard History backup, import, and registry disable BEFORE starting monitor.
+    // One-time MS Clipboard History backup, import, and registry disable BEFORE starting monitor.
     let backup_path = config.ms_backup_path();
     let storage_for_exists = storage.clone();
     let storage_for_import = storage.clone();
@@ -79,9 +78,9 @@ pub fn run() {
     let initial_height = config.window_height;
     let initial_theme = config.theme.clone();
     let initial_dark_mode = config.dark_mode;
+    let initial_glass_blur = config.glass_blur;
     let initial_translucency = config.translucency;
     let initial_winv_enabled = config.winv_enabled;
-    let max_history_items = config.max_history_items;
     let thumb_max_w = config.thumb_max_width;
     let thumb_max_h = config.thumb_max_height;
     let max_image_bytes = config.max_image_bytes;
@@ -130,6 +129,7 @@ pub fn run() {
                     &window,
                     &initial_theme,
                     initial_dark_mode,
+                    initial_glass_blur,
                     initial_translucency,
                 );
             }
@@ -145,8 +145,10 @@ pub fn run() {
                 thumb_max_h,
                 max_image_bytes,
                 move |mut input| {
+                    let mut live_max_history = DEFAULT_MAX_HISTORY_ITEMS;
                     if let Some(state) = app_for_monitor.try_state::<AppState>() {
                         if let Ok(cfg) = state.config.lock() {
+                            live_max_history = cfg.max_history_items;
                             if let Some(matched) = commands::match_category_rule(
                                 input.kind,
                                 &input.content_text,
@@ -157,7 +159,7 @@ pub fn run() {
                         }
                     }
                     if storage_for_monitor.insert_or_bump(input).is_ok() {
-                        let _ = storage_for_monitor.prune_unpinned(max_history_items);
+                        let _ = storage_for_monitor.prune_unpinned(live_max_history);
                         if let Some(window) = app_for_monitor.get_webview_window("main") {
                             let _ = window.emit("clipboard-updated", ());
                         } else {
@@ -224,6 +226,7 @@ pub fn run() {
             commands::delete_all,
             commands::create_category,
             commands::delete_category,
+            commands::restore_default_categories,
             commands::hide_window,
             commands::show_window_near_cursor,
             commands::reset_window_bounds,

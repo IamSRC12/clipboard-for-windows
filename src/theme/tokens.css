@@ -4,24 +4,28 @@
 
 :root {
   --cfw-shell-alpha: 0.42;
+  --cfw-surface-alpha: 0.34;
+  --cfw-surface-hover-alpha: 0.56;
   --cfw-shell-bg: rgba(246, 249, 253, var(--cfw-shell-alpha));
-  --cfw-surface: rgba(255, 255, 255, 0.44);
-  --cfw-surface-hover: rgba(255, 255, 255, 0.68);
-  --cfw-surface-active: color-mix(in srgb, var(--cfw-accent) 14%, rgba(255, 255, 255, 0.72));
+  --cfw-surface: rgba(255, 255, 255, var(--cfw-surface-alpha));
+  --cfw-surface-hover: rgba(255, 255, 255, var(--cfw-surface-hover-alpha));
+  --cfw-surface-active: color-mix(in srgb, var(--cfw-accent) 16%, rgba(255, 255, 255, var(--cfw-surface-hover-alpha)));
   --cfw-flyout-bg: rgba(248, 250, 254, 0.94);
-  --cfw-border: rgba(15, 23, 42, 0.08);
-  --cfw-border-strong: rgba(15, 23, 42, 0.14);
-  --cfw-shell-border: rgba(15, 23, 42, 0.12);
-  --cfw-shell-highlight: rgba(255, 255, 255, 0.72);
+  --cfw-border: rgba(15, 23, 42, 0.09);
+  --cfw-border-strong: rgba(15, 23, 42, 0.16);
+  --cfw-shell-border: rgba(15, 23, 42, 0.14);
+  --cfw-shell-highlight: rgba(255, 255, 255, 0.58);
   --cfw-text-primary: #0f172a;
-  --cfw-text-secondary: #475569;
+  --cfw-text-secondary: #334155;
   --cfw-text-muted: #64748b;
   --cfw-accent: #2563eb;
   --cfw-accent-soft: color-mix(in srgb, var(--cfw-accent) 14%, transparent);
-  --cfw-pill-active: color-mix(in srgb, var(--cfw-accent) 18%, rgba(255, 255, 255, 0.78));
-  --cfw-pill-active-border: color-mix(in srgb, var(--cfw-accent) 26%, transparent);
+  --cfw-pill-bg: rgba(255, 255, 255, var(--cfw-surface-alpha));
+  --cfw-pill-hover: rgba(255, 255, 255, var(--cfw-surface-hover-alpha));
+  --cfw-pill-active: color-mix(in srgb, var(--cfw-accent) 20%, rgba(255, 255, 255, var(--cfw-surface-hover-alpha)));
+  --cfw-pill-active-border: color-mix(in srgb, var(--cfw-accent) 32%, transparent);
   --cfw-danger: #dc2626;
-  --cfw-danger-soft: rgba(220, 38, 38, 0.1);
+  --cfw-danger-soft: rgba(220, 38, 38, 0.12);
   --cfw-radius-shell: 12px;
   --cfw-radius-card: 10px;
   --cfw-radius-pill: 9999px;
@@ -33,6 +37,8 @@
   --cfw-surface-hover: #f1f5f9;
   --cfw-surface-active: color-mix(in srgb, var(--cfw-accent) 10%, #ffffff);
   --cfw-flyout-bg: #ffffff;
+  --cfw-pill-bg: rgba(255, 255, 255, 0.85);
+  --cfw-pill-hover: #ffffff;
   --cfw-border: rgba(15, 23, 42, 0.09);
   --cfw-border-strong: rgba(15, 23, 42, 0.16);
   --cfw-shell-border: rgba(15, 23, 42, 0.14);
@@ -45,6 +51,8 @@
   --cfw-surface-hover: rgba(42, 49, 64, 0.98);
   --cfw-surface-active: color-mix(in srgb, var(--cfw-accent) 24%, rgba(30, 36, 48, 0.96));
   --cfw-flyout-bg: #1c222e;
+  --cfw-pill-bg: rgba(30, 36, 48, 0.9);
+  --cfw-pill-hover: rgba(42, 49, 64, 0.98);
   --cfw-border: rgba(255, 255, 255, 0.08);
   --cfw-border-strong: rgba(255, 255, 255, 0.15);
   --cfw-shell-border: rgba(255, 255, 255, 0.12);
@@ -59,22 +67,24 @@
 }
 
 :root[data-theme="translucent"][data-mode="dark"] {
-  --cfw-shell-bg: rgba(20, 24, 34, var(--cfw-shell-alpha));
-  --cfw-surface: rgba(255, 255, 255, 0.07);
-  --cfw-surface-hover: rgba(255, 255, 255, 0.12);
-  --cfw-surface-active: color-mix(in srgb, var(--cfw-accent) 24%, rgba(255, 255, 255, 0.1));
-  --cfw-flyout-bg: rgba(24, 29, 41, 0.92);
-  --cfw-border: rgba(255, 255, 255, 0.09);
-  --cfw-border-strong: rgba(255, 255, 255, 0.16);
-  --cfw-shell-border: rgba(255, 255, 255, 0.13);
+  --cfw-shell-bg: rgba(16, 20, 30, var(--cfw-shell-alpha));
+  --cfw-surface: rgba(255, 255, 255, calc(var(--cfw-surface-alpha) * 0.22));
+  --cfw-surface-hover: rgba(255, 255, 255, calc(var(--cfw-surface-hover-alpha) * 0.28));
+  --cfw-surface-active: color-mix(in srgb, var(--cfw-accent) 26%, rgba(255, 255, 255, 0.1));
+  --cfw-flyout-bg: rgba(22, 27, 39, 0.94);
+  --cfw-pill-bg: rgba(255, 255, 255, calc(var(--cfw-surface-alpha) * 0.2));
+  --cfw-pill-hover: rgba(255, 255, 255, calc(var(--cfw-surface-hover-alpha) * 0.28));
+  --cfw-border: rgba(255, 255, 255, 0.1);
+  --cfw-border-strong: rgba(255, 255, 255, 0.18);
+  --cfw-shell-border: rgba(255, 255, 255, 0.14);
   --cfw-shell-highlight: rgba(255, 255, 255, 0.1);
   --cfw-text-primary: #f1f5f9;
   --cfw-text-secondary: #cbd5e1;
   --cfw-text-muted: #94a3b8;
-  --cfw-pill-active: color-mix(in srgb, var(--cfw-accent) 28%, rgba(255, 255, 255, 0.12));
-  --cfw-pill-active-border: color-mix(in srgb, var(--cfw-accent) 45%, transparent);
+  --cfw-pill-active: color-mix(in srgb, var(--cfw-accent) 30%, rgba(255, 255, 255, 0.12));
+  --cfw-pill-active-border: color-mix(in srgb, var(--cfw-accent) 48%, transparent);
   --cfw-danger: #f87171;
-  --cfw-danger-soft: rgba(248, 113, 113, 0.14);
+  --cfw-danger-soft: rgba(248, 113, 113, 0.16);
 }
 
 @layer base {
@@ -126,7 +136,6 @@
   overflow: hidden;
   border-radius: var(--cfw-radius-shell);
   background: var(--cfw-shell-bg);
-  /* Let native Windows Acrylic handle real-time desktop blur directly */
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
   border: 1px solid var(--cfw-shell-border);
@@ -136,10 +145,10 @@
 
 .flyout-acrylic {
   background: var(--cfw-flyout-bg);
-  backdrop-filter: blur(24px) saturate(150%);
-  -webkit-backdrop-filter: blur(24px) saturate(150%);
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
   border: 1px solid var(--cfw-border-strong);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.2),
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22),
     0 2px 6px rgba(0, 0, 0, 0.08),
     inset 0 1px 0 var(--cfw-shell-highlight);
 }
@@ -172,10 +181,9 @@
   -webkit-app-region: no-drag;
 }
 
-/* Slim vertical scrollbar */
 .slim-scroll {
   scrollbar-width: thin;
-  scrollbar-color: rgba(15, 23, 42, 0.18) transparent;
+  scrollbar-color: rgba(100, 116, 139, 0.28) transparent;
 }
 
 .slim-scroll::-webkit-scrollbar {
@@ -187,20 +195,19 @@
 }
 
 .slim-scroll::-webkit-scrollbar-thumb {
-  background-color: rgba(15, 23, 42, 0.16);
+  background-color: rgba(100, 116, 139, 0.26);
   border-radius: 9999px;
   border: 1px solid transparent;
   background-clip: content-box;
 }
 
 .slim-scroll::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(15, 23, 42, 0.28);
+  background-color: rgba(100, 116, 139, 0.42);
 }
 
-/* Slim horizontal scrollbar */
 .slim-scroll-x {
   scrollbar-width: thin;
-  scrollbar-color: rgba(15, 23, 42, 0.14) transparent;
+  scrollbar-color: rgba(100, 116, 139, 0.22) transparent;
 }
 
 .slim-scroll-x::-webkit-scrollbar {
@@ -212,12 +219,12 @@
 }
 
 .slim-scroll-x::-webkit-scrollbar-thumb {
-  background-color: rgba(15, 23, 42, 0.14);
+  background-color: rgba(100, 116, 139, 0.22);
   border-radius: 9999px;
 }
 
 .slim-scroll-x::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(15, 23, 42, 0.26);
+  background-color: rgba(100, 116, 139, 0.38);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -243,7 +250,22 @@
 
 .clip-row-active {
   background: var(--cfw-surface-active);
-  border-color: color-mix(in srgb, var(--cfw-accent) 34%, transparent);
+  border-color: color-mix(in srgb, var(--cfw-accent) 36%, transparent);
+}
+
+.pin-card {
+  background: var(--cfw-surface);
+  border-color: var(--cfw-border);
+}
+
+.pin-card:hover {
+  background: var(--cfw-surface-hover);
+  border-color: var(--cfw-border-strong);
+}
+
+.pin-card-over {
+  background: var(--cfw-surface-active);
+  border-color: var(--cfw-accent);
 }
 
 .resize-grip {

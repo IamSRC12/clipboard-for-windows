@@ -82,6 +82,10 @@ export async function deleteCategory(slug: string): Promise<void> {
   return invoke<void>("delete_category", { slug });
 }
 
+export async function restoreDefaultCategories(): Promise<CategoryItem[]> {
+  return invoke<CategoryItem[]>("restore_default_categories");
+}
+
 export async function hideWindow(): Promise<void> {
   return invoke<void>("hide_window");
 }

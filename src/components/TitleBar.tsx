@@ -56,9 +56,7 @@ export function TitleBar({
     }
     void getCurrentWindow()
       .startDragging()
-      .catch(() => {
-        // Fallback handled by data-tauri-drag-region
-      });
+      .catch(() => {});
   };
 
   const handleToggleMenu = () => {
@@ -143,8 +141,8 @@ export function TitleBar({
             aria-expanded={open}
             className={`flex h-[26px] w-[26px] items-center justify-center rounded-[7px] transition-colors ${
               open
-                ? "bg-[rgba(15,23,42,0.09)] text-[var(--cfw-text-primary)]"
-                : "text-[var(--cfw-text-secondary)] hover:bg-[rgba(15,23,42,0.06)] hover:text-[var(--cfw-text-primary)]"
+                ? "bg-[var(--cfw-pill-active)] text-[var(--cfw-text-primary)]"
+                : "text-[var(--cfw-text-secondary)] hover:bg-[var(--cfw-surface-hover)] hover:text-[var(--cfw-text-primary)]"
             }`}
           >
             <Trash2 size={14} strokeWidth={1.85} aria-hidden="true" />
@@ -161,7 +159,7 @@ export function TitleBar({
                 role="menuitem"
                 disabled={busy}
                 onClick={() => void handleDeleteUnpinned()}
-                className="flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[12.5px] font-medium text-[var(--cfw-text-primary)] transition-colors hover:bg-[rgba(15,23,42,0.06)] disabled:opacity-60"
+                className="flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[12.5px] font-medium text-[var(--cfw-text-primary)] transition-colors hover:bg-[var(--cfw-surface-hover)] disabled:opacity-60"
               >
                 <Trash2
                   size={13.5}
@@ -191,8 +189,8 @@ export function TitleBar({
                   <span>Delete All</span>
                 </button>
               ) : (
-                <div className="rounded-[8px] border border-[rgba(220,38,38,0.22)] bg-[rgba(220,38,38,0.08)] p-1.5">
-                  <div className="mb-1.5 flex items-center gap-1.5 px-1 text-[11.5px] font-medium text-[#b91c1c]">
+                <div className="rounded-[8px] border border-[rgba(220,38,38,0.28)] bg-[var(--cfw-danger-soft)] p-1.5">
+                  <div className="mb-1.5 flex items-center gap-1.5 px-1 text-[11.5px] font-medium text-[var(--cfw-danger)]">
                     <AlertTriangle
                       size={12.5}
                       strokeWidth={2}
@@ -206,7 +204,7 @@ export function TitleBar({
                       type="button"
                       disabled={busy}
                       onClick={() => void handleDeleteAllClick()}
-                      className="flex-1 rounded-[6px] border border-[rgba(220,38,38,0.3)] bg-[rgba(220,38,38,0.14)] px-2 py-1 text-[11.5px] font-semibold text-[#b91c1c] transition-colors hover:bg-[rgba(220,38,38,0.22)] disabled:opacity-60"
+                      className="flex-1 rounded-[6px] border border-[rgba(220,38,38,0.35)] bg-[var(--cfw-danger-soft)] px-2 py-1 text-[11.5px] font-semibold text-[var(--cfw-danger)] transition-opacity hover:opacity-90 disabled:opacity-60"
                     >
                       Confirm Delete All?
                     </button>
@@ -214,7 +212,7 @@ export function TitleBar({
                       type="button"
                       disabled={busy}
                       onClick={() => setConfirmDeleteAll(false)}
-                      className="rounded-[6px] border border-[var(--cfw-border)] bg-[rgba(255,255,255,0.65)] px-2 py-1 text-[11.5px] font-medium text-[var(--cfw-text-secondary)] transition-colors hover:bg-white hover:text-[var(--cfw-text-primary)] disabled:opacity-60"
+                      className="rounded-[6px] border border-[var(--cfw-border)] bg-[var(--cfw-surface)] px-2 py-1 text-[11.5px] font-medium text-[var(--cfw-text-secondary)] transition-colors hover:bg-[var(--cfw-surface-hover)] hover:text-[var(--cfw-text-primary)] disabled:opacity-60"
                     >
                       Cancel
                     </button>
@@ -230,7 +228,7 @@ export function TitleBar({
           onClick={onClose}
           aria-label="Hide clipboard window"
           title="Hide (Esc or Win+V)"
-          className="flex h-[26px] w-[26px] items-center justify-center rounded-[7px] text-[var(--cfw-text-secondary)] transition-colors hover:bg-[rgba(15,23,42,0.06)] hover:text-[var(--cfw-text-primary)]"
+          className="flex h-[26px] w-[26px] items-center justify-center rounded-[7px] text-[var(--cfw-text-secondary)] transition-colors hover:bg-[var(--cfw-surface-hover)] hover:text-[var(--cfw-text-primary)]"
         >
           <X size={15} strokeWidth={1.9} aria-hidden="true" />
         </button>

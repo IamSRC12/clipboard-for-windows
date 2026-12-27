@@ -122,6 +122,9 @@ pub struct CategoryRule {
     pub min_chars: Option<usize>,
     #[serde(default)]
     pub max_chars: Option<usize>,
+    /// When true, `min_chars` matches strictly `> min_chars` and `max_chars` matches strictly `< max_chars`.
+    #[serde(default)]
+    pub strict_bounds: bool,
     #[serde(default)]
     pub contains: Option<String>,
     #[serde(default = "default_rule_enabled")]
@@ -136,6 +139,8 @@ fn default_rule_enabled() -> bool {
 pub struct AppSettings {
     pub theme: String,
     pub dark_mode: bool,
+    #[serde(default)]
+    pub glass_blur: bool,
     pub accent_color: String,
     pub translucency: u8,
     pub winv_enabled: bool,

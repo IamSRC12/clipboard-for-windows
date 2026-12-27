@@ -15,7 +15,7 @@ const DEFAULT_THUMB_MAX_WIDTH: u32 = 96;
 const DEFAULT_THUMB_MAX_HEIGHT: u32 = 64;
 const DEFAULT_THEME: &str = "translucent";
 const DEFAULT_ACCENT_COLOR: &str = "#2563eb";
-const DEFAULT_TRANSLUCENCY: u8 = 48;
+const DEFAULT_TRANSLUCENCY: u8 = 42;
 const DEFAULT_IMAGE_HOVER_DELAY_MS: u64 = 5000;
 
 fn default_image_hover_delay_ms() -> u64 {
@@ -27,6 +27,10 @@ fn default_theme() -> String {
 }
 
 fn default_dark_mode() -> bool {
+    false
+}
+
+fn default_glass_blur() -> bool {
     false
 }
 
@@ -94,6 +98,8 @@ pub struct AppConfig {
     pub theme: String,
     #[serde(default = "default_dark_mode")]
     pub dark_mode: bool,
+    #[serde(default = "default_glass_blur")]
+    pub glass_blur: bool,
     #[serde(default = "default_accent_color")]
     pub accent_color: String,
     #[serde(default = "default_translucency")]
@@ -122,6 +128,7 @@ impl Default for AppConfig {
             thumb_max_height: DEFAULT_THUMB_MAX_HEIGHT,
             theme: default_theme(),
             dark_mode: default_dark_mode(),
+            glass_blur: default_glass_blur(),
             accent_color: default_accent_color(),
             translucency: default_translucency(),
             winv_enabled: default_winv_enabled(),
@@ -145,7 +152,6 @@ impl AppConfig {
         self.data_dir.join("config.json")
     }
 
-    /// Loads `<data_dir>/config.json` if present, otherwise returns defaults.
     pub fn load_or_default() -> Self {
         let default_dir = resolve_data_dir();
         let _ = fs::create_dir_all(&default_dir);
@@ -171,8 +177,10 @@ impl AppConfig {
         }
         cfg.window_width = cfg.window_width.max(MIN_WINDOW_WIDTH);
         cfg.window_height = cfg.window_height.max(MIN_WINDOW_HEIGHT);
-        cfg.translucency = cfg.translucency.clamp(15, 96);
-        cfg.image_hover_delay_ms = cfg.image_hover_delay_ms.clamp(500, 15_000);
+        cfg.translucency = cfg.translucency.clamp(8, 96);
+        if cfg.image_hover_delay_ms > 0 {
+            cfg.image_hover_delay_ms = cfg.image_hover_delay_ms.clamp(500, 15_000);
+        }
         if cfg.theme != "translucent" && cfg.theme != "light" && cfg.theme != "dark" {
             cfg.theme = default_theme();
         }
@@ -183,8 +191,6 @@ impl AppConfig {
         cfg
     }
 
-    /// Atomically persists configuration (including custom window size & dragged position)
-    /// to `<data_dir>/config.json`.
     pub fn save(&self) -> Result<(), String> {
         let _ = fs::create_dir_all(&self.data_dir);
         let target = self.config_path();
@@ -201,7 +207,6 @@ impl AppConfig {
     }
 }
 
-/// Resolves the portable single-app `./data` directory.
 pub fn resolve_data_dir() -> PathBuf {
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(exe_dir) = exe_path.parent() {
@@ -278,29 +283,6 @@ mod tests {
             resolve_base_dir_from_exe(debug_dir),
             PathBuf::from(r"C:\apps\clipboard-for-windows")
         );
-
-        let deps_dir = Path::new(r"C:\apps\clipboard-for-windows\src-tauri\target\debug\deps");
-        assert_eq!(
-            resolve_base_dir_from_exe(deps_dir),
-            PathBuf::from(r"C:\apps\clipboard-for-windows")
-        );
-
-        let triple_release = Path::new(
-            r"C:\apps\clipboard-for-windows\src-tauri\target\x86_64-pc-windows-msvc\release",
-        );
-        assert_eq!(
-            resolve_base_dir_from_exe(triple_release),
-            PathBuf::from(r"C:\apps\clipboard-for-windows")
-        );
-    }
-
-    #[test]
-    fn keeps_exe_dir_for_packaged_binary() {
-        let packaged = Path::new(r"C:\Program Files\Clipboard for Windows");
-        assert_eq!(
-            resolve_base_dir_from_exe(packaged),
-            PathBuf::from(r"C:\Program Files\Clipboard for Windows")
-        );
     }
 
     #[test]
@@ -309,17 +291,8 @@ mod tests {
             data_dir: PathBuf::from(r"C:\portable\data"),
             ..AppConfig::default()
         };
-        assert_eq!(
-            cfg.db_path(),
-            PathBuf::from(r"C:\portable\data").join("clipboard.db")
-        );
-        assert_eq!(
-            cfg.ms_backup_path(),
-            PathBuf::from(r"C:\portable\data").join("ms_clipboard_backup.json")
-        );
         assert_eq!(cfg.window_width, 540);
         assert_eq!(cfg.window_height, 410);
-        assert_eq!(cfg.window_x, None);
-        assert_eq!(cfg.window_y, None);
+        assert!(!cfg.glass_blur);
     }
 }

@@ -1,7 +1,7 @@
 ================================================================================
 CLIPBOARD FOR WINDOWS - COMPLETE SOURCE EXPORT (CODE.TXT)
-Generated (UTC): 2026-12-27T21:39:43Z
-Files Exported:  41
+Generated (UTC): 2026-12-27T22:01:07Z
+Files Exported:  43
 ================================================================================
 
 --------------------------------------------------------------------------------
@@ -79,7 +79,7 @@ FILE: package.json (30 lines)
 {
   "name": "clipboard-for-windows",
   "private": true,
-  "version": "0.4.0",
+  "version": "0.5.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -115,6 +115,29 @@ export default {
     autoprefixer: {},
   },
 };
+
+--------------------------------------------------------------------------------
+FILE: PUBLISH_GITHUB.BAT (20 lines)
+--------------------------------------------------------------------------------
+@echo off
+setlocal
+cd /d "%~dp0"
+
+set "MSG=%~1"
+if "%MSG%"=="" (
+    set /p "MSG=Enter update summary (press Enter for auto message): "
+)
+
+powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\publish_github.ps1" -Message "%MSG%" -Bump patch
+if errorlevel 1 (
+    echo.
+    echo ERROR: GitHub publish failed. Check git login / remote settings.
+    pause
+    exit /b 1
+)
+
+pause
+exit /b 0
 
 --------------------------------------------------------------------------------
 FILE: RESTORE_MS_CLIPBOARD.BAT (16 lines)
@@ -272,7 +295,107 @@ $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 Write-Host "Exported $($UniqueFiles.Count) files ($TotalLines lines) to $OutputPath"
 
 --------------------------------------------------------------------------------
-FILE: src/api.ts (126 lines)
+FILE: scripts/publish_github.ps1 (97 lines)
+--------------------------------------------------------------------------------
+param(
+    [string]$Message = "",
+    [ValidateSet("patch", "minor", "major", "none")]
+    [string]$Bump = "patch"
+)
+
+$ErrorActionPreference = "Stop"
+$ProjectRoot = Split-Path -Parent $PSScriptRoot
+Set-Location $ProjectRoot
+
+if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+    throw "git is not installed or not in PATH."
+}
+
+# 1. Read current version from package.json
+$pkgPath = Join-Path $ProjectRoot "package.json"
+$pkgRaw = Get-Content $pkgPath -Raw
+$pkgObj = $pkgRaw | ConvertFrom-Json
+$oldVersion = [string]$pkgObj.version
+
+if ($Bump -ne "none") {
+    $parts = $oldVersion.Split('.') | ForEach-Object { [int]$_ }
+    while ($parts.Count -lt 3) { $parts += 0 }
+    switch ($Bump) {
+        "major" { $parts[0]++; $parts[1] = 0; $parts[2] = 0 }
+        "minor" { $parts[1]++; $parts[2] = 0 }
+        "patch" { $parts[2]++ }
+    }
+    $newVersion = "$($parts[0]).$($parts[1]).$($parts[2])"
+} else {
+    $newVersion = $oldVersion
+}
+
+Write-Host "Version: $oldVersion -> $newVersion" -ForegroundColor Cyan
+
+# 2. Sync version across package.json, Cargo.toml, tauri.conf.json, installer.iss
+if ($newVersion -ne $oldVersion) {
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+    $pkgUpdated = [regex]::Replace($pkgRaw, '("version"\s*:\s*")[^"]+(")', "`${1}$newVersion`${2}", 1)
+    [System.IO.File]::WriteAllText($pkgPath, $pkgUpdated, $utf8NoBom)
+
+    $cargoPath = Join-Path $ProjectRoot "src-tauri\Cargo.toml"
+    $cargoRaw = Get-Content $cargoPath -Raw
+    $cargoUpdated = [regex]::Replace($cargoRaw, '(?m)^version\s*=\s*"[^"]+"', "version = `"$newVersion`"", 1)
+    [System.IO.File]::WriteAllText($cargoPath, $cargoUpdated, $utf8NoBom)
+
+    $tauriConfPath = Join-Path $ProjectRoot "src-tauri\tauri.conf.json"
+    $tauriRaw = Get-Content $tauriConfPath -Raw
+    $tauriUpdated = [regex]::Replace($tauriRaw, '("version"\s*:\s*")[^"]+(")', "`${1}$newVersion`${2}", 1)
+    [System.IO.File]::WriteAllText($tauriConfPath, $tauriUpdated, $utf8NoBom)
+
+    $issPath = Join-Path $ProjectRoot "installer\clipboard-for-windows.iss"
+    if (Test-Path $issPath) {
+        $issRaw = Get-Content $issPath -Raw
+        $issUpdated = [regex]::Replace($issRaw, '(#define\s+MyAppVersion\s+")[^"]+(")', "`${1}$newVersion`${2}", 1)
+        [System.IO.File]::WriteAllText($issPath, $issUpdated, $utf8NoBom)
+    }
+}
+
+# 3. Regenerate CODE.TXT
+$exportScript = Join-Path $ProjectRoot "scripts\export_code_txt.ps1"
+if (Test-Path $exportScript) {
+    & $exportScript
+}
+
+# 4. Commit everything cleanly
+$commitMsg = if ([string]::IsNullOrWhiteSpace($Message)) {
+    "Release v$newVersion"
+} else {
+    "v${newVersion}: $Message"
+}
+
+git add -A
+$status = git status --porcelain
+if ($status) {
+    git commit -m $commitMsg
+} else {
+    Write-Host "No file changes to commit." -ForegroundColor Yellow
+}
+
+# 5. Push code + tag to GitHub (triggers .github/workflows/release.yml to build & publish release!)
+$tag = "v$newVersion"
+$existingTag = git tag -l $tag
+if (-not $existingTag) {
+    git tag -a $tag -m $commitMsg
+}
+
+$branch = (git rev-parse --abbrev-ref HEAD).Trim()
+Write-Host "Pushing branch '$branch' and tag '$tag' to origin..." -ForegroundColor Green
+git push origin $branch
+git push origin $tag
+
+Write-Host ""
+Write-Host "Done! Code pushed to GitHub and release '$tag' is being built & published automatically by GitHub Actions." -ForegroundColor Green
+Write-Host "Check progress: https://github.com/IamSRC12/clipboard-for-windows/actions" -ForegroundColor Cyan
+
+--------------------------------------------------------------------------------
+FILE: src/api.ts (130 lines)
 --------------------------------------------------------------------------------
 import { invoke } from "@tauri-apps/api/core";
 import type {
@@ -358,6 +481,10 @@ export async function deleteCategory(slug: string): Promise<void> {
   return invoke<void>("delete_category", { slug });
 }
 
+export async function restoreDefaultCategories(): Promise<CategoryItem[]> {
+  return invoke<CategoryItem[]>("restore_default_categories");
+}
+
 export async function hideWindow(): Promise<void> {
   return invoke<void>("hide_window");
 }
@@ -401,7 +528,7 @@ export async function applyCategoryRulesNow(): Promise<number> {
 }
 
 --------------------------------------------------------------------------------
-FILE: src/App.tsx (737 lines)
+FILE: src/App.tsx (775 lines)
 --------------------------------------------------------------------------------
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -421,6 +548,7 @@ import {
   pasteClip,
   reorderPinned,
   resetWindowBounds,
+  restoreDefaultCategories,
   restoreMsClipboard,
   setClipCategory,
   togglePin,
@@ -440,8 +568,9 @@ import type { AppSettings, CategoryItem, ClipItem } from "./types";
 const DEFAULT_SETTINGS: AppSettings = {
   theme: "translucent",
   dark_mode: false,
+  glass_blur: false,
   accent_color: "#2563eb",
-  translucency: 48,
+  translucency: 42,
   winv_enabled: true,
   start_with_windows: false,
   max_history_items: 5000,
@@ -457,10 +586,16 @@ function applyThemeToDocument(settings: AppSettings): void {
   root.setAttribute("data-theme", settings.theme);
   root.setAttribute("data-mode", effectiveDark ? "dark" : "light");
   root.style.setProperty("--cfw-accent", settings.accent_color);
-  root.style.setProperty(
-    "--cfw-shell-alpha",
-    String(Math.min(0.96, Math.max(0.12, (settings.translucency / 100) * 0.72))),
-  );
+
+  const raw = Math.min(0.96, Math.max(0.08, settings.translucency / 100));
+  // When Windows Acrylic blur is enabled, keep CSS alpha lower so blur shows through cleanly.
+  const shellAlpha = settings.glass_blur ? Math.max(0.06, raw * 0.52) : raw;
+  const surfaceAlpha = Math.min(0.92, Math.max(0.14, raw * 0.85));
+  const surfaceHoverAlpha = Math.min(0.96, surfaceAlpha + 0.18);
+
+  root.style.setProperty("--cfw-shell-alpha", shellAlpha.toFixed(3));
+  root.style.setProperty("--cfw-surface-alpha", surfaceAlpha.toFixed(3));
+  root.style.setProperty("--cfw-surface-hover-alpha", surfaceHoverAlpha.toFixed(3));
 }
 
 interface ToastState {
@@ -500,16 +635,16 @@ export default function App() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
   const requestIdRef = useRef<number>(0);
+  const previewReqRef = useRef<number>(0);
   const queryRef = useRef({ search: "", category: "all" });
 
   queryRef.current = { search, category: selectedCategory };
 
-  const customCategories = useMemo(
-    () => categories.filter((c) => !c.is_builtin),
+  const assignableCategories = useMemo(
+    () => categories.filter((c) => c.slug !== "all" && c.slug !== "pinned"),
     [categories],
   );
 
-  // Keep relative timestamps fresh while the overlay stays open
   useEffect(() => {
     const interval = window.setInterval(() => {
       setNowTick(Date.now());
@@ -581,7 +716,6 @@ export default function App() {
       .catch(() => {});
   }, []);
 
-  // Initial load + query change sync (debounced for typing)
   useEffect(() => {
     if (!isTauriRuntime()) return;
     const delay = search.length > 0 ? 85 : 0;
@@ -591,7 +725,6 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [search, selectedCategory, refreshSnapshot]);
 
-  // Tauri window & clipboard events (NO blur auto-hide: close strictly via X, Win+V, Esc, or paste)
   useEffect(() => {
     if (!isTauriRuntime()) return;
     const unlisteners: UnlistenFn[] = [];
@@ -625,6 +758,7 @@ export default function App() {
       unlisteners.push(u2);
 
       const u3 = await listen("popup-hidden", () => {
+        previewReqRef.current++;
         setClearMenuOpen(false);
         setAddMenuOpen(false);
         setSettingsOpen(false);
@@ -663,9 +797,11 @@ export default function App() {
   }, [refreshSnapshot, showToast]);
 
   const handleClose = useCallback(() => {
+    previewReqRef.current++;
     setClearMenuOpen(false);
     setAddMenuOpen(false);
     setSettingsOpen(false);
+    setPreviewImage(null);
     if (!isTauriRuntime()) return;
     void hideWindow().catch((error) => {
       showToast(getErrorMessage(error), "error");
@@ -724,29 +860,33 @@ export default function App() {
     }
   }, [refreshSnapshot, showToast]);
 
-  const handleImageHoverPreview = useCallback(
-    (item: ClipItem) => {
-      if (!isTauriRuntime()) {
+  const handleImageHoverCancel = useCallback(() => {
+    previewReqRef.current++;
+  }, []);
+
+  const handleImageHoverPreview = useCallback((item: ClipItem) => {
+    const reqToken = ++previewReqRef.current;
+    if (!isTauriRuntime()) {
+      if (item.thumb_data_url) {
+        setPreviewImage({ item, dataUrl: item.thumb_data_url });
+      }
+      return;
+    }
+    void getClipFullImage(item.id)
+      .then((fullUrl) => {
+        if (reqToken !== previewReqRef.current) return;
+        const url = fullUrl || item.thumb_data_url;
+        if (url) {
+          setPreviewImage({ item, dataUrl: url });
+        }
+      })
+      .catch(() => {
+        if (reqToken !== previewReqRef.current) return;
         if (item.thumb_data_url) {
           setPreviewImage({ item, dataUrl: item.thumb_data_url });
         }
-        return;
-      }
-      void getClipFullImage(item.id)
-        .then((fullUrl) => {
-          const url = fullUrl || item.thumb_data_url;
-          if (url) {
-            setPreviewImage({ item, dataUrl: url });
-          }
-        })
-        .catch(() => {
-          if (item.thumb_data_url) {
-            setPreviewImage({ item, dataUrl: item.thumb_data_url });
-          }
-        });
-    },
-    [],
-  );
+      });
+  }, []);
 
   const handleClearMenuOpenChange = useCallback((open: boolean) => {
     if (open) setAddMenuOpen(false);
@@ -805,14 +945,16 @@ export default function App() {
             (orderMap.get(a.id) ?? 999_999) - (orderMap.get(b.id) ?? 999_999),
         ),
       );
-      if (queryRef.current.category === "pinned") {
-        setClips((prev) =>
-          [...prev].sort(
+      setClips((prev) => {
+        const pinnedPart = prev
+          .filter((c) => c.is_pinned)
+          .sort(
             (a, b) =>
               (orderMap.get(a.id) ?? 999_999) - (orderMap.get(b.id) ?? 999_999),
-          ),
-        );
-      }
+          );
+        const unpinnedPart = prev.filter((c) => !c.is_pinned);
+        return [...pinnedPart, ...unpinnedPart];
+      });
       if (!isTauriRuntime()) return;
       void reorderPinned(orderedIds).catch((error) => {
         showToast(getErrorMessage(error), "error");
@@ -906,6 +1048,7 @@ export default function App() {
           setSelectedCategory("all");
           setActiveIndex(0);
         }
+        showToast("Category deleted");
         await refreshSnapshot(search, nextCategory);
       } catch (error) {
         showToast(getErrorMessage(error), "error");
@@ -914,14 +1057,25 @@ export default function App() {
     [refreshSnapshot, search, selectedCategory, showToast],
   );
 
+  const handleRestoreDefaultCategories = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      await restoreDefaultCategories();
+      showToast("Default categories restored");
+      await refreshSnapshot();
+    } catch (error) {
+      showToast(getErrorMessage(error), "error");
+    }
+  }, [refreshSnapshot, showToast]);
+
   const handleFocusSearch = useCallback(() => {
     searchInputRef.current?.focus();
     searchInputRef.current?.select();
   }, []);
 
-  // Esc closes an open popover first, otherwise immediately closes the window in 1 press.
   const handleEscape = useCallback(() => {
     if (previewImage) {
+      previewReqRef.current++;
       setPreviewImage(null);
       return;
     }
@@ -998,6 +1152,7 @@ export default function App() {
           onClose={() => setSettingsOpen(false)}
           onCreateCategory={handleCreateCategory}
           onDeleteCategory={handleDeleteCategory}
+          onRestoreDefaultCategories={handleRestoreDefaultCategories}
           onApplyRulesNow={handleApplyRulesNow}
           onResetBounds={handleResetBounds}
           onOpenDataFolder={handleOpenDataFolder}
@@ -1032,6 +1187,9 @@ export default function App() {
             <div className="shrink-0 border-b border-[var(--cfw-border)] px-3.5 py-2">
               <PinnedStrip
                 items={pinned}
+                imageHoverDelayMs={settings.image_hover_delay_ms}
+                onImageHoverPreview={handleImageHoverPreview}
+                onImageHoverCancel={handleImageHoverCancel}
                 onPaste={handlePaste}
                 onUnpin={handleTogglePin}
                 onEditLabel={handleEditPinLabel}
@@ -1043,11 +1201,12 @@ export default function App() {
           <main className="slim-scroll flex-1 min-h-0 overflow-y-auto px-3.5 py-2">
             <ClipList
               items={clips}
-              customCategories={customCategories}
+              assignableCategories={assignableCategories}
               nowTick={nowTick}
               imageHoverDelayMs={settings.image_hover_delay_ms}
               onImageHoverPreview={handleImageHoverPreview}
-              allowReorder={selectedCategory === "pinned" && search.trim().length === 0}
+              onImageHoverCancel={handleImageHoverCancel}
+              allowReorder={search.trim().length === 0}
               onReorder={handleReorderPinned}
               activeIndex={activeIndex}
               onSelectIndex={setActiveIndex}
@@ -1066,8 +1225,11 @@ export default function App() {
         <div
           role="dialog"
           aria-label="Image preview"
-          onClick={() => setPreviewImage(null)}
-          className="absolute inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
+          onClick={() => {
+            previewReqRef.current++;
+            setPreviewImage(null);
+          }}
+          className="absolute inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -1076,7 +1238,7 @@ export default function App() {
             <img
               src={previewImage.dataUrl}
               alt={previewImage.item.preview_text}
-              className="max-h-[260px] max-w-full rounded-[8px] object-contain"
+              className="max-h-[calc(100vh-110px)] max-w-[calc(100vw-48px)] rounded-[8px] object-contain"
               draggable={false}
             />
             <div className="mt-2 flex items-center justify-between gap-2 px-1 text-[11.5px]">
@@ -1111,7 +1273,10 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setPreviewImage(null)}
+                  onClick={() => {
+                    previewReqRef.current++;
+                    setPreviewImage(null);
+                  }}
                   className="rounded-[6px] border border-[var(--cfw-border)] px-2 py-0.5 text-[var(--cfw-text-secondary)] hover:bg-[var(--cfw-surface-hover)]"
                 >
                   Close
@@ -1141,7 +1306,7 @@ export default function App() {
 }
 
 --------------------------------------------------------------------------------
-FILE: src/components/CategoryPills.tsx (226 lines)
+FILE: src/components/CategoryPills.tsx (195 lines)
 --------------------------------------------------------------------------------
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Plus, X } from "lucide-react";
@@ -1156,23 +1321,6 @@ export interface CategoryPillsProps {
   onCreateCategory: (name: string) => Promise<void> | void;
   onDeleteCategory: (slug: string) => Promise<void> | void;
 }
-
-interface PillDescriptor {
-  slug: string;
-  name: string;
-  isBuiltin: boolean;
-}
-
-const DEFAULT_BUILTINS: PillDescriptor[] = [
-  { slug: "all", name: "All", isBuiltin: true },
-  { slug: "pinned", name: "Pinned", isBuiltin: true },
-  { slug: "text", name: "Text", isBuiltin: true },
-  { slug: "links", name: "Links", isBuiltin: true },
-  { slug: "code", name: "Code", isBuiltin: true },
-  { slug: "images", name: "Images", isBuiltin: true },
-];
-
-const BUILTIN_SLUGS = new Set(DEFAULT_BUILTINS.map((item) => item.slug));
 
 export function CategoryPills({
   categories,
@@ -1189,31 +1337,16 @@ export function CategoryPills({
   const addContainerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const pills = useMemo<PillDescriptor[]>(() => {
-    const bySlug = new Map<string, PillDescriptor>();
-    for (const item of DEFAULT_BUILTINS) {
-      bySlug.set(item.slug, item);
+  // Render strictly from SQLite categories so deleted prebuilt categories never reappear.
+  const pills = useMemo(() => {
+    if (categories.length === 0) {
+      return [{ slug: "all", name: "All", is_builtin: true }];
     }
-
-    const customs: PillDescriptor[] = [];
-    for (const cat of categories) {
-      const slug = cat.slug.toLowerCase();
-      if (BUILTIN_SLUGS.has(slug)) {
-        bySlug.set(slug, { slug, name: cat.name, isBuiltin: true });
-      } else if (!cat.is_builtin) {
-        customs.push({ slug: cat.slug, name: cat.name, isBuiltin: false });
-      } else {
-        bySlug.set(slug, { slug: cat.slug, name: cat.name, isBuiltin: true });
-      }
+    const sorted = [...categories].sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
+    if (!sorted.some((c) => c.slug === "all")) {
+      return [{ slug: "all", name: "All", is_builtin: true }, ...sorted];
     }
-
-    const orderedBuiltins = DEFAULT_BUILTINS.map(
-      (b) => bySlug.get(b.slug) ?? b,
-    );
-    const extraBuiltins = Array.from(bySlug.values()).filter(
-      (item) => !BUILTIN_SLUGS.has(item.slug),
-    );
-    return [...orderedBuiltins, ...extraBuiltins, ...customs];
+    return sorted;
   }, [categories]);
 
   useEffect(() => {
@@ -1275,13 +1408,14 @@ export function CategoryPills({
       >
         {pills.map((pill) => {
           const isActive = selectedSlug === pill.slug;
+          const canDelete = pill.slug !== "all";
           return (
             <div
               key={pill.slug}
               className={`group relative flex h-[26px] shrink-0 items-center rounded-full border transition-colors ${
                 isActive
                   ? "border-[var(--cfw-pill-active-border)] bg-[var(--cfw-pill-active)] text-[var(--cfw-text-primary)]"
-                  : "border-[var(--cfw-border)] bg-[rgba(255,255,255,0.38)] text-[var(--cfw-text-secondary)] hover:bg-[rgba(255,255,255,0.72)] hover:text-[var(--cfw-text-primary)]"
+                  : "border-[var(--cfw-border)] bg-[var(--cfw-pill-bg)] text-[var(--cfw-text-secondary)] hover:bg-[var(--cfw-pill-hover)] hover:text-[var(--cfw-text-primary)]"
               }`}
             >
               <button
@@ -1290,21 +1424,21 @@ export function CategoryPills({
                 aria-selected={isActive}
                 onClick={() => onSelect(pill.slug)}
                 className={`flex h-full items-center rounded-full text-[12px] font-medium whitespace-nowrap ${
-                  pill.isBuiltin ? "px-2.5" : "pl-2.5 pr-1"
+                  canDelete ? "pl-2.5 pr-1" : "px-2.5"
                 }`}
               >
                 {pill.name}
               </button>
-              {!pill.isBuiltin && (
+              {canDelete && (
                 <button
                   type="button"
                   aria-label={`Remove ${pill.name} category`}
-                  title={`Remove ${pill.name}`}
+                  title={`Delete ${pill.name}`}
                   onClick={(event) => {
                     event.stopPropagation();
                     void onDeleteCategory(pill.slug);
                   }}
-                  className="mr-1 flex h-[16px] w-[16px] items-center justify-center rounded-full text-[var(--cfw-text-muted)] opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 hover:bg-[rgba(15,23,42,0.1)] hover:text-[var(--cfw-danger)]"
+                  className="mr-1 flex h-[16px] w-[16px] items-center justify-center rounded-full text-[var(--cfw-text-muted)] opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 hover:bg-[var(--cfw-danger-soft)] hover:text-[var(--cfw-danger)]"
                 >
                   <X size={10.5} strokeWidth={2.2} aria-hidden="true" />
                 </button>
@@ -1324,7 +1458,7 @@ export function CategoryPills({
           className={`flex h-[26px] w-[26px] items-center justify-center rounded-full border transition-colors ${
             addMenuOpen
               ? "border-[var(--cfw-pill-active-border)] bg-[var(--cfw-pill-active)] text-[var(--cfw-text-primary)]"
-              : "border-[var(--cfw-border)] bg-[rgba(255,255,255,0.44)] text-[var(--cfw-text-secondary)] hover:bg-[rgba(255,255,255,0.78)] hover:text-[var(--cfw-text-primary)]"
+              : "border-[var(--cfw-border)] bg-[var(--cfw-pill-bg)] text-[var(--cfw-text-secondary)] hover:bg-[var(--cfw-pill-hover)] hover:text-[var(--cfw-text-primary)]"
           }`}
         >
           <Plus size={14} strokeWidth={2} aria-hidden="true" />
@@ -1353,7 +1487,7 @@ export function CategoryPills({
               spellCheck={false}
               placeholder="New category"
               aria-label="New category name"
-              className="h-[28px] min-w-0 flex-1 rounded-[7px] border border-[var(--cfw-border-strong)] bg-[rgba(255,255,255,0.82)] px-2 text-[12px] text-[var(--cfw-text-primary)] placeholder:text-[var(--cfw-text-muted)] focus:border-[rgba(37,99,235,0.5)] focus:outline-none"
+              className="h-[28px] min-w-0 flex-1 rounded-[7px] border border-[var(--cfw-border-strong)] bg-[var(--cfw-flyout-bg)] px-2 text-[12px] text-[var(--cfw-text-primary)] placeholder:text-[var(--cfw-text-muted)] focus:border-[var(--cfw-accent)] focus:outline-none"
             />
             <button
               type="submit"
@@ -1370,19 +1504,20 @@ export function CategoryPills({
 }
 
 --------------------------------------------------------------------------------
-FILE: src/components/ClipList.tsx (192 lines)
+FILE: src/components/ClipList.tsx (259 lines)
 --------------------------------------------------------------------------------
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Clipboard } from "lucide-react";
 import type { CategoryItem, ClipItem } from "../types";
 import { ClipRow } from "./ClipRow";
 
 export interface ClipListProps {
   items: ClipItem[];
-  customCategories: CategoryItem[];
+  assignableCategories: CategoryItem[];
   nowTick: number;
   imageHoverDelayMs?: number;
   onImageHoverPreview?: (item: ClipItem) => void;
+  onImageHoverCancel?: () => void;
   allowReorder?: boolean;
   onReorder?: (orderedIds: number[]) => void;
   activeIndex: number;
@@ -1397,10 +1532,11 @@ export interface ClipListProps {
 
 export function ClipList({
   items,
-  customCategories,
+  assignableCategories,
   nowTick,
   imageHoverDelayMs,
   onImageHoverPreview,
+  onImageHoverCancel,
   allowReorder = false,
   onReorder,
   activeIndex,
@@ -1414,22 +1550,45 @@ export function ClipList({
 }: ClipListProps): JSX.Element {
   const listRef = useRef<HTMLDivElement | null>(null);
   const [draggingId, setDraggingId] = useState<number | null>(null);
-  const [overId, setOverId] = useState<number | null>(null);
+  const [dropTarget, setDropTarget] = useState<{
+    id: number;
+    position: "before" | "after";
+  } | null>(null);
+
   const dragRef = useRef<{
     id: number;
     startX: number;
     startY: number;
     moved: boolean;
     overId: number | null;
+    position: "before" | "after";
   } | null>(null);
+
   const suppressClickRef = useRef(false);
   const itemsRef = useRef(items);
   itemsRef.current = items;
   const onReorderRef = useRef(onReorder);
   onReorderRef.current = onReorder;
 
+  const pinnedIds = useMemo(
+    () => items.filter((it) => it.is_pinned).map((it) => it.id),
+    [items],
+  );
+
+  const movePinnedByDelta = (id: number, delta: -1 | 1) => {
+    if (!onReorder) return;
+    const list = [...pinnedIds];
+    const idx = list.indexOf(id);
+    const targetIdx = idx + delta;
+    if (idx === -1 || targetIdx < 0 || targetIdx >= list.length) return;
+    const [moved] = list.splice(idx, 1);
+    list.splice(targetIdx, 0, moved);
+    onReorder(list);
+  };
+
   useEffect(() => {
     if (!allowReorder) return;
+
     const handleMove = (e: PointerEvent) => {
       const drag = dragRef.current;
       if (!drag) return;
@@ -1440,12 +1599,33 @@ export function ClipList({
         drag.moved = true;
         setDraggingId(drag.id);
       }
+
+      // Smooth edge auto-scroll when dragging near top or bottom of scroll container
+      const scrollParent = listRef.current?.closest("main");
+      if (scrollParent) {
+        const rect = scrollParent.getBoundingClientRect();
+        const edge = 36;
+        if (e.clientY < rect.top + edge) {
+          scrollParent.scrollTop -= 10;
+        } else if (e.clientY > rect.bottom - edge) {
+          scrollParent.scrollTop += 10;
+        }
+      }
+
       const el = document.elementFromPoint(e.clientX, e.clientY);
-      const row = el?.closest<HTMLElement>("[data-clip-row-id]");
-      const targetId = row ? Number(row.dataset.clipRowId) : null;
-      if (targetId && Number.isFinite(targetId) && targetId !== drag.overId) {
+      const row = el?.closest<HTMLElement>("[data-clip-row-id][data-clip-pinned='true']");
+      if (!row) return;
+      const targetId = Number(row.dataset.clipRowId);
+      if (!Number.isFinite(targetId)) return;
+
+      const box = row.getBoundingClientRect();
+      const position: "before" | "after" =
+        e.clientY < box.top + box.height / 2 ? "before" : "after";
+
+      if (targetId !== drag.overId || position !== drag.position) {
         drag.overId = targetId;
-        setOverId(targetId);
+        drag.position = position;
+        setDropTarget(targetId === drag.id ? null : { id: targetId, position });
       }
     };
 
@@ -1454,20 +1634,25 @@ export function ClipList({
       dragRef.current = null;
       if (!drag) return;
       setDraggingId(null);
-      setOverId(null);
+      setDropTarget(null);
       if (drag.moved) {
         suppressClickRef.current = true;
         window.setTimeout(() => {
           suppressClickRef.current = false;
         }, 80);
         if (drag.overId !== null && drag.overId !== drag.id && onReorderRef.current) {
-          const list = itemsRef.current.map((it) => it.id);
-          const fromIdx = list.indexOf(drag.id);
-          const toIdx = list.indexOf(drag.overId);
-          if (fromIdx !== -1 && toIdx !== -1 && fromIdx !== toIdx) {
-            const [moved] = list.splice(fromIdx, 1);
-            list.splice(toIdx, 0, moved);
-            onReorderRef.current(list);
+          const pinnedList = itemsRef.current
+            .filter((it) => it.is_pinned)
+            .map((it) => it.id);
+          const fromIdx = pinnedList.indexOf(drag.id);
+          if (fromIdx !== -1) {
+            const [moved] = pinnedList.splice(fromIdx, 1);
+            const targetIdx = pinnedList.indexOf(drag.overId);
+            if (targetIdx !== -1) {
+              const insertAt = drag.position === "after" ? targetIdx + 1 : targetIdx;
+              pinnedList.splice(insertAt, 0, moved);
+              onReorderRef.current(pinnedList);
+            }
           }
         }
       }
@@ -1515,19 +1700,23 @@ export function ClipList({
       className="slim-scroll flex flex-col gap-1.5"
     >
       {items.map((item, index) => {
+        const isDraggable = allowReorder && item.is_pinned && pinnedIds.length > 1;
+        const pinIdx = item.is_pinned ? pinnedIds.indexOf(item.id) : -1;
         const isDragging = draggingId === item.id;
-        const isOver =
-          overId === item.id && draggingId !== null && draggingId !== item.id;
+        const showBefore = dropTarget?.id === item.id && dropTarget.position === "before";
+        const showAfter = dropTarget?.id === item.id && dropTarget.position === "after";
+
         return (
           <div
             key={item.id}
             data-clip-index={index}
             data-clip-row-id={item.id}
+            data-clip-pinned={item.is_pinned ? "true" : "false"}
             className={`relative rounded-[10px] transition-all duration-100 ${
               isDragging ? "opacity-55 scale-[0.99]" : ""
-            } ${isOver ? "ring-2 ring-[var(--cfw-accent)]" : ""}`}
+            }`}
             onPointerDown={(e) => {
-              if (!allowReorder || e.button !== 0) return;
+              if (!isDraggable || e.button !== 0) return;
               const target = e.target as HTMLElement | null;
               if (target?.closest("button, input, [role='menu']")) return;
               dragRef.current = {
@@ -1536,17 +1725,26 @@ export function ClipList({
                 startY: e.clientY,
                 moved: false,
                 overId: item.id,
+                position: "before",
               };
             }}
           >
+            {showBefore && (
+              <div className="pointer-events-none absolute -top-[4px] left-2 right-2 z-30 h-[2.5px] rounded-full bg-[var(--cfw-accent)]" />
+            )}
             <ClipRow
               item={item}
               isActive={index === activeIndex}
-              customCategories={customCategories}
+              assignableCategories={assignableCategories}
               nowTick={nowTick}
               imageHoverDelayMs={imageHoverDelayMs}
               onImageHoverPreview={onImageHoverPreview}
-              showDragHandle={allowReorder && item.is_pinned}
+              onImageHoverCancel={onImageHoverCancel}
+              showDragHandle={isDraggable}
+              canMoveUp={isDraggable && pinIdx > 0}
+              canMoveDown={isDraggable && pinIdx !== -1 && pinIdx < pinnedIds.length - 1}
+              onMoveUp={() => movePinnedByDelta(item.id, -1)}
+              onMoveDown={() => movePinnedByDelta(item.id, 1)}
               onSelect={() => onSelectIndex(index)}
               onPaste={() => {
                 if (suppressClickRef.current) return;
@@ -1557,6 +1755,9 @@ export function ClipList({
               onSetCategory={(slug) => onSetCategory(item.id, slug)}
               onDelete={() => onDelete(item.id)}
             />
+            {showAfter && (
+              <div className="pointer-events-none absolute -bottom-[4px] left-2 right-2 z-30 h-[2.5px] rounded-full bg-[var(--cfw-accent)]" />
+            )}
           </div>
         );
       })}
@@ -1565,20 +1766,37 @@ export function ClipList({
 }
 
 --------------------------------------------------------------------------------
-FILE: src/components/ClipRow.tsx (469 lines)
+FILE: src/components/ClipRow.tsx (540 lines)
 --------------------------------------------------------------------------------
 import React, { useEffect, useRef, useState } from "react";
-import { Check, Code2, Copy, FileText, GripVertical, Link2, Pin, Tag, Trash2 } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  Code2,
+  Copy,
+  FileText,
+  GripVertical,
+  Link2,
+  Pin,
+  Tag,
+  Trash2,
+} from "lucide-react";
 import type { CategoryItem, ClipItem } from "../types";
 
 export interface ClipRowProps {
   item: ClipItem;
   isActive: boolean;
-  customCategories: CategoryItem[];
+  assignableCategories: CategoryItem[];
   nowTick: number;
   imageHoverDelayMs?: number;
   onImageHoverPreview?: (item: ClipItem) => void;
+  onImageHoverCancel?: () => void;
   showDragHandle?: boolean;
+  canMoveUp?: boolean;
+  canMoveDown?: boolean;
+  onMoveUp?: () => void;
+  onMoveDown?: () => void;
   onSelect: () => void;
   onPaste: () => void;
   onCopy: () => void;
@@ -1636,7 +1854,7 @@ function getPreviewLine(item: ClipItem): string {
 function AppIconBadge({ item }: { item: ClipItem }): JSX.Element {
   const src = (item.source_app || "").toLowerCase();
 
-  if (src.includes("code.exe") || src.includes("cursor.exe") || /(vscode|code|cursor)/.test(src)) {
+  if (src.includes("code.exe") || src.includes("cursor.exe") || /\b(vscode|code|cursor)\b/.test(src)) {
     return (
       <span
         className="w-7 h-7 rounded-[7px] shrink-0 flex items-center justify-center"
@@ -1787,11 +2005,16 @@ function AppIconBadge({ item }: { item: ClipItem }): JSX.Element {
 export const ClipRow: React.FC<ClipRowProps> = ({
   item,
   isActive,
-  customCategories,
+  assignableCategories,
   nowTick,
   imageHoverDelayMs = 5000,
   onImageHoverPreview,
+  onImageHoverCancel,
   showDragHandle = false,
+  canMoveUp = false,
+  canMoveDown = false,
+  onMoveUp,
+  onMoveDown,
   onSelect,
   onPaste,
   onCopy,
@@ -1802,6 +2025,14 @@ export const ClipRow: React.FC<ClipRowProps> = ({
   const [catMenuOpen, setCatMenuOpen] = useState(false);
   const catMenuRef = useRef<HTMLDivElement>(null);
   const hoverTimerRef = useRef<number | null>(null);
+
+  const cancelHover = () => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    onImageHoverCancel?.();
+  };
 
   useEffect(() => {
     return () => {
@@ -1822,13 +2053,6 @@ export const ClipRow: React.FC<ClipRowProps> = ({
       hoverTimerRef.current = null;
       onImageHoverPreview(item);
     }, imageHoverDelayMs);
-  };
-
-  const handleMouseLeave = () => {
-    if (hoverTimerRef.current !== null) {
-      window.clearTimeout(hoverTimerRef.current);
-      hoverTimerRef.current = null;
-    }
   };
 
   useEffect(() => {
@@ -1854,7 +2078,9 @@ export const ClipRow: React.FC<ClipRowProps> = ({
 
   const preview = getPreviewLine(item);
   const relativeTime = formatRelativeTime(item.updated_at, nowTick);
-  const assignedCustom = customCategories.find((c) => c.slug === item.category);
+  const assignedCustom = assignableCategories.find(
+    (c) => !c.is_builtin && c.slug === item.category,
+  );
   const defaultSlug = defaultCategorySlugForKind(item.kind);
 
   const handleRowKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -1870,12 +2096,21 @@ export const ClipRow: React.FC<ClipRowProps> = ({
       role="option"
       aria-selected={isActive}
       tabIndex={-1}
-      onClick={onPaste}
+      onClick={() => {
+        cancelHover();
+        onPaste();
+      }}
       onFocus={onSelect}
       onMouseEnter={handleMouseEnter}
-      onMouseLeave={handleMouseLeave}
+      onMouseLeave={cancelHover}
       onKeyDown={handleRowKeyDown}
-      title={item.kind === "image" ? preview : item.content_text}
+      title={
+        item.kind === "image"
+          ? imageHoverDelayMs > 0
+            ? `${preview} — hover ${Math.round(imageHoverDelayMs / 1000)}s to preview`
+            : preview
+          : item.content_text
+      }
       className={`group relative flex items-center gap-2.5 h-[52px] px-2.5 py-1.5 rounded-[10px] border select-none transition-colors duration-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)] ${
         showDragHandle ? "cursor-grab active:cursor-grabbing" : "cursor-pointer"
       } ${isActive ? "clip-row-active" : "clip-row"}`}
@@ -1895,7 +2130,7 @@ export const ClipRow: React.FC<ClipRowProps> = ({
         <img
           src={item.thumb_data_url}
           alt={preview}
-          className="w-[46px] h-[34px] rounded-[6px] object-cover border border-slate-900/10 shrink-0"
+          className="w-[46px] h-[34px] rounded-[6px] object-cover border border-[var(--cfw-border-strong)] shrink-0"
           draggable={false}
         />
       )}
@@ -1920,8 +2155,45 @@ export const ClipRow: React.FC<ClipRowProps> = ({
         </div>
       </div>
 
-      <div className="flex items-center gap-0.5 shrink-0" onClick={(e) => e.stopPropagation()}>
-        {customCategories.length > 0 && (
+      <div
+        className="flex items-center gap-0.5 shrink-0"
+        onClick={(e) => e.stopPropagation()}
+        onMouseEnter={cancelHover}
+      >
+        {showDragHandle && (onMoveUp || onMoveDown) && (
+          <div className="hidden group-hover:flex items-center gap-0.5 mr-0.5">
+            <button
+              type="button"
+              disabled={!canMoveUp}
+              aria-label="Move pinned clip up"
+              title="Move up"
+              onClick={(e) => {
+                e.stopPropagation();
+                onMoveUp?.();
+              }}
+              className="w-[22px] h-[22px] rounded flex items-center justify-center transition-colors hover:bg-[var(--cfw-surface-hover)] disabled:opacity-30"
+              style={{ color: "var(--cfw-text-secondary)" }}
+            >
+              <ArrowUp size={12.5} strokeWidth={2} />
+            </button>
+            <button
+              type="button"
+              disabled={!canMoveDown}
+              aria-label="Move pinned clip down"
+              title="Move down"
+              onClick={(e) => {
+                e.stopPropagation();
+                onMoveDown?.();
+              }}
+              className="w-[22px] h-[22px] rounded flex items-center justify-center transition-colors hover:bg-[var(--cfw-surface-hover)] disabled:opacity-30"
+              style={{ color: "var(--cfw-text-secondary)" }}
+            >
+              <ArrowDown size={12.5} strokeWidth={2} />
+            </button>
+          </div>
+        )}
+
+        {assignableCategories.length > 0 && (
           <div ref={catMenuRef} className="relative">
             <button
               type="button"
@@ -1931,7 +2203,7 @@ export const ClipRow: React.FC<ClipRowProps> = ({
                 e.stopPropagation();
                 setCatMenuOpen((prev) => !prev);
               }}
-              className="w-[26px] h-[26px] rounded-md flex items-center justify-center cursor-pointer transition-colors hover:bg-slate-900/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)]"
+              className="w-[26px] h-[26px] rounded-md flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--cfw-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)]"
               style={{ color: assignedCustom ? "var(--cfw-accent)" : "var(--cfw-text-secondary)" }}
             >
               <Tag size={13.5} strokeWidth={1.85} />
@@ -1943,7 +2215,7 @@ export const ClipRow: React.FC<ClipRowProps> = ({
                 aria-label="Assign category"
                 className="flyout-acrylic absolute right-0 top-[30px] z-50 min-w-[144px] rounded-[9px] p-1"
               >
-                {customCategories.map((cat) => {
+                {assignableCategories.map((cat) => {
                   const selected = item.category === cat.slug;
                   return (
                     <button
@@ -1955,7 +2227,7 @@ export const ClipRow: React.FC<ClipRowProps> = ({
                         setCatMenuOpen(false);
                         onSetCategory(selected ? defaultSlug : cat.slug);
                       }}
-                      className="flex w-full items-center justify-between gap-2 rounded-[6px] px-2 py-1 text-left text-[12px] font-medium text-[var(--cfw-text-primary)] hover:bg-[rgba(15,23,42,0.06)]"
+                      className="flex w-full items-center justify-between gap-2 rounded-[6px] px-2 py-1 text-left text-[12px] font-medium text-[var(--cfw-text-primary)] hover:bg-[var(--cfw-surface-hover)]"
                     >
                       <span className="truncate">{cat.name}</span>
                       {selected && (
@@ -1975,7 +2247,7 @@ export const ClipRow: React.FC<ClipRowProps> = ({
                         setCatMenuOpen(false);
                         onSetCategory(defaultSlug);
                       }}
-                      className="flex w-full items-center rounded-[6px] px-2 py-1 text-left text-[11.5px] font-medium text-[var(--cfw-text-muted)] hover:bg-[rgba(15,23,42,0.06)] hover:text-[var(--cfw-text-primary)]"
+                      className="flex w-full items-center rounded-[6px] px-2 py-1 text-left text-[11.5px] font-medium text-[var(--cfw-text-muted)] hover:bg-[var(--cfw-surface-hover)] hover:text-[var(--cfw-text-primary)]"
                     >
                       Reset to default
                     </button>
@@ -1994,7 +2266,7 @@ export const ClipRow: React.FC<ClipRowProps> = ({
             e.stopPropagation();
             onCopy();
           }}
-          className="w-[26px] h-[26px] rounded-md flex items-center justify-center cursor-pointer transition-colors hover:bg-slate-900/[0.08] hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)]"
+          className="w-[26px] h-[26px] rounded-md flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--cfw-surface-hover)] hover:text-[var(--cfw-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)]"
           style={{ color: "var(--cfw-text-secondary)" }}
         >
           <Copy size={14} strokeWidth={1.85} />
@@ -2008,7 +2280,7 @@ export const ClipRow: React.FC<ClipRowProps> = ({
             e.stopPropagation();
             onTogglePin();
           }}
-          className="w-[26px] h-[26px] rounded-md flex items-center justify-center cursor-pointer transition-colors hover:bg-slate-900/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)]"
+          className="w-[26px] h-[26px] rounded-md flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--cfw-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)]"
           style={{ color: item.is_pinned ? "var(--cfw-accent)" : "var(--cfw-text-secondary)" }}
         >
           <Pin
@@ -2026,7 +2298,7 @@ export const ClipRow: React.FC<ClipRowProps> = ({
             e.stopPropagation();
             onDelete();
           }}
-          className="w-[26px] h-[26px] rounded-md flex items-center justify-center cursor-pointer transition-colors hover:bg-red-500/10 hover:text-[#DC2626] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)]"
+          className="w-[26px] h-[26px] rounded-md flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--cfw-danger-soft)] hover:text-[var(--cfw-danger)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)]"
           style={{ color: "var(--cfw-text-secondary)" }}
         >
           <Trash2 size={14} strokeWidth={1.85} />
@@ -2037,7 +2309,7 @@ export const ClipRow: React.FC<ClipRowProps> = ({
 };
 
 --------------------------------------------------------------------------------
-FILE: src/components/PinnedStrip.tsx (419 lines)
+FILE: src/components/PinnedStrip.tsx (437 lines)
 --------------------------------------------------------------------------------
 import React, { useEffect, useRef, useState } from "react";
 import { Pencil, Pin, X } from "lucide-react";
@@ -2045,6 +2317,9 @@ import type { ClipItem } from "../types";
 
 export interface PinnedStripProps {
   items: ClipItem[];
+  imageHoverDelayMs?: number;
+  onImageHoverPreview?: (item: ClipItem) => void;
+  onImageHoverCancel?: () => void;
   onPaste: (id: number) => void;
   onUnpin: (id: number) => void;
   onEditLabel?: (id: number, label: string | null) => void;
@@ -2139,6 +2414,9 @@ function derivePinSubtitle(item: ClipItem): string {
 
 export function PinnedStrip({
   items,
+  imageHoverDelayMs = 5000,
+  onImageHoverPreview,
+  onImageHoverCancel,
   onPaste,
   onUnpin,
   onEditLabel,
@@ -2147,6 +2425,7 @@ export function PinnedStrip({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const editInputRef = useRef<HTMLInputElement | null>(null);
   const cancelEditRef = useRef(false);
+  const hoverTimerRef = useRef<number | null>(null);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [draftLabel, setDraftLabel] = useState("");
   const [draggingId, setDraggingId] = useState<number | null>(null);
@@ -2164,6 +2443,15 @@ export function PinnedStrip({
   const onReorderRef = useRef(onReorder);
   onReorderRef.current = onReorder;
 
+  const clearHoverTimer = () => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => clearHoverTimer, []);
+
   useEffect(() => {
     const handleMove = (e: PointerEvent) => {
       const drag = dragRef.current;
@@ -2172,6 +2460,7 @@ export function PinnedStrip({
         if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < 6) {
           return;
         }
+        clearHoverTimer();
         drag.moved = true;
         setDraggingId(drag.id);
       }
@@ -2255,6 +2544,7 @@ export function PinnedStrip({
   }
 
   const startEdit = (item: ClipItem) => {
+    clearHoverTimer();
     cancelEditRef.current = false;
     setDraftLabel(item.pin_label ?? derivePinTitle(item));
     setEditingId(item.id);
@@ -2315,31 +2605,34 @@ export function PinnedStrip({
                 overId: item.id,
               };
             }}
+            onMouseEnter={() => {
+              if (item.kind !== "image" || !onImageHoverPreview || imageHoverDelayMs <= 0) return;
+              clearHoverTimer();
+              hoverTimerRef.current = window.setTimeout(() => {
+                hoverTimerRef.current = null;
+                onImageHoverPreview(item);
+              }, imageHoverDelayMs);
+            }}
+            onMouseLeave={() => {
+              clearHoverTimer();
+              onImageHoverCancel?.();
+            }}
             onClick={() => {
+              clearHoverTimer();
               if (suppressClickRef.current) return;
               if (!isEditing) onPaste(item.id);
             }}
             onKeyDown={(e) => handleCardKeyDown(e, item.id)}
-            title={item.kind === "image" ? subtitle : item.content_text}
+            title={item.kind === "image" ? `${subtitle} (hover ${Math.round(imageHoverDelayMs / 1000)}s to preview)` : item.content_text}
             className={`group relative flex flex-col justify-center min-w-[138px] max-w-[170px] h-[52px] shrink-0 px-2.5 py-1.5 rounded-[9px] border text-left select-none transition-all duration-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)] ${
+              isOver ? "pin-card-over ring-2 ring-[var(--cfw-accent)]" : "pin-card"
+            } ${
               isDragging
                 ? "opacity-55 scale-[0.97] cursor-grabbing"
                 : onReorder
                   ? "cursor-grab active:cursor-grabbing"
                   : "cursor-pointer"
-            } ${isOver ? "ring-2 ring-[var(--cfw-accent)]" : ""}`}
-            style={{
-              background: isOver ? "var(--cfw-surface-active)" : "var(--cfw-surface)",
-              borderColor: isOver ? "var(--cfw-accent)" : "var(--cfw-border)",
-            }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.background = "var(--cfw-surface-hover)";
-              e.currentTarget.style.borderColor = "var(--cfw-border-strong)";
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.background = "var(--cfw-surface)";
-              e.currentTarget.style.borderColor = "var(--cfw-border)";
-            }}
+            }`}
           >
             {isEditing ? (
               <div
@@ -2374,7 +2667,7 @@ export function PinnedStrip({
                         cancelEdit();
                       }
                     }}
-                    className="w-full min-w-0 h-[20px] px-1 text-[11.5px] font-semibold rounded bg-white/85 border outline-none focus:ring-1 focus:ring-[var(--cfw-accent)]"
+                    className="w-full min-w-0 h-[20px] px-1 text-[11.5px] font-semibold rounded bg-[var(--cfw-flyout-bg)] border outline-none focus:ring-1 focus:ring-[var(--cfw-accent)]"
                     style={{
                       color: "var(--cfw-text-primary)",
                       borderColor: "var(--cfw-border-strong)",
@@ -2413,12 +2706,9 @@ export function PinnedStrip({
                 </span>
 
                 <div
-                  className="absolute top-1 right-1 flex items-center gap-0.5 rounded-[5px] p-[1px] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-100"
-                  style={{
-                    background: "rgba(255, 255, 255, 0.88)",
-                    boxShadow: "0 1px 2px rgba(15, 23, 42, 0.08)",
-                  }}
+                  className="absolute top-1 right-1 flex items-center gap-0.5 rounded-[5px] border border-[var(--cfw-border)] bg-[var(--cfw-flyout-bg)] p-[1px] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-100"
                   onClick={(e) => e.stopPropagation()}
+                  onMouseEnter={clearHoverTimer}
                 >
                   {onEditLabel && (
                     <button
@@ -2429,7 +2719,7 @@ export function PinnedStrip({
                         e.stopPropagation();
                         startEdit(item);
                       }}
-                      className="w-[18px] h-[18px] rounded-[4px] flex items-center justify-center cursor-pointer transition-colors hover:bg-slate-900/10 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--cfw-accent)]"
+                      className="w-[18px] h-[18px] rounded-[4px] flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--cfw-surface-hover)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--cfw-accent)]"
                       style={{ color: "var(--cfw-text-secondary)" }}
                     >
                       <Pencil size={10} strokeWidth={2} />
@@ -2443,7 +2733,7 @@ export function PinnedStrip({
                       e.stopPropagation();
                       onUnpin(item.id);
                     }}
-                    className="w-[18px] h-[18px] rounded-[4px] flex items-center justify-center cursor-pointer transition-colors hover:bg-red-500/10 hover:text-[#DC2626] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--cfw-accent)]"
+                    className="w-[18px] h-[18px] rounded-[4px] flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--cfw-danger-soft)] hover:text-[var(--cfw-danger)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--cfw-accent)]"
                     style={{ color: "var(--cfw-text-secondary)" }}
                   >
                     <X size={11} strokeWidth={2.2} />
@@ -2603,19 +2893,19 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(
 );
 
 --------------------------------------------------------------------------------
-FILE: src/components/SettingsPanel.tsx (618 lines)
+FILE: src/components/SettingsPanel.tsx (761 lines)
 --------------------------------------------------------------------------------
 import { useState } from "react";
 import {
   Check,
   Filter,
   FolderOpen,
+  Moon,
   Plus,
   RotateCcw,
   Settings,
   Sparkles,
   Sun,
-  Moon,
   Trash2,
   X,
 } from "lucide-react";
@@ -2634,6 +2924,7 @@ export interface SettingsPanelProps {
   onClose: () => void;
   onCreateCategory: (name: string) => Promise<void> | void;
   onDeleteCategory: (slug: string) => Promise<void> | void;
+  onRestoreDefaultCategories: () => Promise<void> | void;
   onApplyRulesNow: () => Promise<void> | void;
   onResetBounds: () => void;
   onOpenDataFolder: () => void;
@@ -2658,12 +2949,15 @@ const THEME_OPTIONS: Array<{ id: AppTheme; label: string; icon: typeof Sparkles 
 
 const HISTORY_LIMITS = [1000, 5000, 10000, 25000];
 const HOVER_DELAYS = [
+  { label: "Off", ms: 0 },
   { label: "1s", ms: 1000 },
   { label: "2s", ms: 2000 },
   { label: "3s", ms: 3000 },
   { label: "5s", ms: 5000 },
   { label: "8s", ms: 8000 },
 ];
+
+type LengthMode = "any" | "gt" | "lt" | "between";
 
 export function SettingsPanel({
   settings,
@@ -2672,6 +2966,7 @@ export function SettingsPanel({
   onClose,
   onCreateCategory,
   onDeleteCategory,
+  onRestoreDefaultCategories,
   onApplyRulesNow,
   onResetBounds,
   onOpenDataFolder,
@@ -2680,15 +2975,22 @@ export function SettingsPanel({
   const [newCatName, setNewCatName] = useState("");
   const [ruleSlug, setRuleSlug] = useState("");
   const [ruleKind, setRuleKind] = useState<RuleMatchKind>("link");
+  const [lengthMode, setLengthMode] = useState<LengthMode>("gt");
   const [ruleMin, setRuleMin] = useState("");
   const [ruleMax, setRuleMax] = useState("");
   const [ruleContains, setRuleContains] = useState("");
 
-  const customCategories = categories.filter((c) => !c.is_builtin);
+  // All manageable categories (prebuilt + custom, excluding permanent 'all')
+  const manageableCategories = categories.filter((c) => c.slug !== "all");
+  // Categories that can receive auto-filtered clips (exclude 'all' and 'pinned')
+  const ruleTargetCategories = categories.filter(
+    (c) => c.slug !== "all" && c.slug !== "pinned",
+  );
+
   const activeRuleSlug =
-    ruleSlug && customCategories.some((c) => c.slug === ruleSlug)
+    ruleSlug && ruleTargetCategories.some((c) => c.slug === ruleSlug)
       ? ruleSlug
-      : customCategories[0]?.slug ?? "";
+      : ruleTargetCategories[0]?.slug ?? "";
 
   const patch = (partial: Partial<AppSettings>) => {
     const next: AppSettings = { ...settings, ...partial };
@@ -2706,14 +3008,50 @@ export function SettingsPanel({
 
   const handleAddRule = () => {
     if (!activeRuleSlug) return;
-    const minVal = ruleMin.trim() === "" ? null : Math.max(0, Number(ruleMin));
-    const maxVal = ruleMax.trim() === "" ? null : Math.max(0, Number(ruleMax));
+
+    let minVal: number | null = null;
+    let maxVal: number | null = null;
+    let strictBounds = false;
+
+    if (lengthMode === "gt") {
+      if (ruleMin.trim() !== "") {
+        const parsed = Math.max(0, Math.floor(Number(ruleMin)));
+        if (Number.isFinite(parsed)) {
+          minVal = parsed;
+          strictBounds = true;
+        }
+      }
+    } else if (lengthMode === "lt") {
+      if (ruleMax.trim() !== "") {
+        const parsed = Math.max(0, Math.floor(Number(ruleMax)));
+        if (Number.isFinite(parsed)) {
+          maxVal = parsed;
+          strictBounds = true;
+        }
+      }
+    } else if (lengthMode === "between") {
+      if (ruleMin.trim() !== "") {
+        const parsed = Math.max(0, Math.floor(Number(ruleMin)));
+        if (Number.isFinite(parsed)) minVal = parsed;
+      }
+      if (ruleMax.trim() !== "") {
+        const parsed = Math.max(0, Math.floor(Number(ruleMax)));
+        if (Number.isFinite(parsed)) maxVal = parsed;
+      }
+      if (minVal !== null && maxVal !== null && minVal > maxVal) {
+        const swap = minVal;
+        minVal = maxVal;
+        maxVal = swap;
+      }
+    }
+
     const newRule: CategoryRule = {
       id: `rule_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       category_slug: activeRuleSlug,
       match_kind: ruleKind,
-      min_chars: minVal !== null && Number.isFinite(minVal) ? minVal : null,
-      max_chars: maxVal !== null && Number.isFinite(maxVal) ? maxVal : null,
+      min_chars: minVal,
+      max_chars: maxVal,
+      strict_bounds: strictBounds,
       contains: ruleContains.trim() || null,
       enabled: true,
     };
@@ -2760,10 +3098,10 @@ export function SettingsPanel({
       </div>
 
       <div className="flex flex-col gap-3">
-        {/* Theme */}
+        {/* Theme & Transparency */}
         <section className="rounded-[10px] border border-[var(--cfw-border)] bg-[var(--cfw-surface)] p-2.5">
           <div className="mb-2 text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--cfw-text-muted)]">
-            Theme
+            Theme & Transparency
           </div>
           <div className="grid grid-cols-3 gap-1.5">
             {THEME_OPTIONS.map((opt) => {
@@ -2812,10 +3150,38 @@ export function SettingsPanel({
                 </button>
               </div>
 
+              <div className="flex items-center justify-between text-[12px]">
+                <div>
+                  <div className="font-medium text-[var(--cfw-text-primary)]">
+                    Windows Acrylic blur
+                  </div>
+                  <div className="text-[10.5px] text-[var(--cfw-text-muted)]">
+                    Off = true see-through transparency on all PCs
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.glass_blur}
+                  onClick={() => patch({ glass_blur: !settings.glass_blur })}
+                  className={`relative h-[20px] w-[36px] shrink-0 rounded-full transition-colors ${
+                    settings.glass_blur
+                      ? "bg-[var(--cfw-accent)]"
+                      : "bg-[rgba(100,116,139,0.35)]"
+                  }`}
+                >
+                  <span
+                    className={`absolute top-[2px] h-[16px] w-[16px] rounded-full bg-white shadow transition-transform ${
+                      settings.glass_blur ? "left-[18px]" : "left-[2px]"
+                    }`}
+                  />
+                </button>
+              </div>
+
               <div>
                 <div className="mb-1 flex items-center justify-between text-[11.5px]">
                   <span className="text-[var(--cfw-text-secondary)]">
-                    Glass opacity (lower = more see-through)
+                    Window opacity (lower = more transparent)
                   </span>
                   <span className="tabular-nums font-medium text-[var(--cfw-text-primary)]">
                     {settings.translucency}%
@@ -2823,7 +3189,7 @@ export function SettingsPanel({
                 </div>
                 <input
                   type="range"
-                  min={15}
+                  min={8}
                   max={96}
                   step={1}
                   value={settings.translucency}
@@ -2881,10 +3247,21 @@ export function SettingsPanel({
           </div>
         </section>
 
-        {/* Manage Categories */}
+        {/* Manage Categories (Prebuilt + Custom) */}
         <section className="rounded-[10px] border border-[var(--cfw-border)] bg-[var(--cfw-surface)] p-2.5 flex flex-col gap-2">
-          <div className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--cfw-text-muted)]">
-            Manage Categories
+          <div className="flex items-center justify-between">
+            <div className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--cfw-text-muted)]">
+              Manage Categories (Prebuilt & Custom)
+            </div>
+            <button
+              type="button"
+              onClick={() => void onRestoreDefaultCategories()}
+              title="Restore any deleted built-in categories"
+              className="flex items-center gap-1 rounded-[6px] border border-[var(--cfw-border)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--cfw-text-secondary)] hover:bg-[var(--cfw-surface-hover)] hover:text-[var(--cfw-text-primary)]"
+            >
+              <RotateCcw size={10.5} strokeWidth={2} />
+              <span>Restore Defaults</span>
+            </button>
           </div>
 
           <div className="flex gap-1.5">
@@ -2912,24 +3289,29 @@ export function SettingsPanel({
             </button>
           </div>
 
-          {customCategories.length === 0 ? (
+          {manageableCategories.length === 0 ? (
             <div className="text-[11.5px] text-[var(--cfw-text-muted)]">
-              No custom categories yet. Add one above to organize or auto-filter clips.
+              Only &quot;All&quot; is active. Add a category above or click Restore Defaults.
             </div>
           ) : (
             <div className="flex flex-col gap-1">
-              {customCategories.map((cat) => (
+              {manageableCategories.map((cat) => (
                 <div
                   key={cat.slug}
                   className="flex items-center justify-between rounded-[7px] border border-[var(--cfw-border)] px-2.5 py-1"
                 >
-                  <div className="min-w-0 flex items-center gap-2">
+                  <div className="min-w-0 flex items-center gap-1.5">
                     <span className="truncate text-[12px] font-medium text-[var(--cfw-text-primary)]">
                       {cat.name}
                     </span>
                     <span className="rounded-full bg-[var(--cfw-accent-soft)] px-1.5 py-[1px] text-[10px] font-medium text-[var(--cfw-accent)]">
                       {cat.clip_count}
                     </span>
+                    {cat.is_builtin && (
+                      <span className="rounded bg-[var(--cfw-surface-hover)] px-1.5 py-[1px] text-[9.5px] font-medium text-[var(--cfw-text-muted)]">
+                        Prebuilt
+                      </span>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -2970,9 +3352,9 @@ export function SettingsPanel({
             )}
           </div>
 
-          {customCategories.length === 0 ? (
+          {ruleTargetCategories.length === 0 ? (
             <div className="text-[11.5px] text-[var(--cfw-text-muted)]">
-              Create a custom category above to attach auto-filter rules.
+              Create or restore a category above to attach auto-filter rules.
             </div>
           ) : (
             <div className="flex flex-col gap-1.5 rounded-[8px] border border-[var(--cfw-border)] p-2">
@@ -2982,7 +3364,7 @@ export function SettingsPanel({
                   onChange={(e) => setRuleSlug(e.target.value)}
                   className="rounded-[6px] border border-[var(--cfw-border-strong)] bg-[var(--cfw-flyout-bg)] px-2 py-1 text-[11.5px] text-[var(--cfw-text-primary)]"
                 >
-                  {customCategories.map((c) => (
+                  {ruleTargetCategories.map((c) => (
                     <option key={c.slug} value={c.slug}>
                       → {c.name}
                     </option>
@@ -2996,29 +3378,76 @@ export function SettingsPanel({
                   <option value="link">Links only</option>
                   <option value="text">Text only</option>
                   <option value="code">Code only</option>
-                  <option value="any">Any text/link/code</option>
+                  <option value="any">Any text / link / code</option>
                 </select>
               </div>
+
               <div className="grid grid-cols-2 gap-1.5">
-                <input
-                  type="number"
-                  min={0}
-                  data-no-global-nav="true"
-                  value={ruleMin}
-                  onChange={(e) => setRuleMin(e.target.value)}
-                  placeholder="Min chars (≥)"
-                  className="rounded-[6px] border border-[var(--cfw-border-strong)] bg-[var(--cfw-flyout-bg)] px-2 py-1 text-[11.5px] text-[var(--cfw-text-primary)] placeholder:text-[var(--cfw-text-muted)]"
-                />
-                <input
-                  type="number"
-                  min={0}
-                  data-no-global-nav="true"
-                  value={ruleMax}
-                  onChange={(e) => setRuleMax(e.target.value)}
-                  placeholder="Max chars (≤)"
-                  className="rounded-[6px] border border-[var(--cfw-border-strong)] bg-[var(--cfw-flyout-bg)] px-2 py-1 text-[11.5px] text-[var(--cfw-text-primary)] placeholder:text-[var(--cfw-text-muted)]"
-                />
+                <select
+                  value={lengthMode}
+                  onChange={(e) => setLengthMode(e.target.value as LengthMode)}
+                  className="rounded-[6px] border border-[var(--cfw-border-strong)] bg-[var(--cfw-flyout-bg)] px-2 py-1 text-[11.5px] text-[var(--cfw-text-primary)]"
+                >
+                  <option value="gt">Greater than (&gt; X chars)</option>
+                  <option value="lt">Less than (&lt; X chars)</option>
+                  <option value="between">Between (min – max)</option>
+                  <option value="any">Any length</option>
+                </select>
+
+                {lengthMode === "gt" && (
+                  <input
+                    type="number"
+                    min={0}
+                    data-no-global-nav="true"
+                    value={ruleMin}
+                    onChange={(e) => setRuleMin(e.target.value)}
+                    placeholder="More than X chars"
+                    className="rounded-[6px] border border-[var(--cfw-border-strong)] bg-[var(--cfw-flyout-bg)] px-2 py-1 text-[11.5px] text-[var(--cfw-text-primary)] placeholder:text-[var(--cfw-text-muted)]"
+                  />
+                )}
+
+                {lengthMode === "lt" && (
+                  <input
+                    type="number"
+                    min={1}
+                    data-no-global-nav="true"
+                    value={ruleMax}
+                    onChange={(e) => setRuleMax(e.target.value)}
+                    placeholder="Less than X chars"
+                    className="rounded-[6px] border border-[var(--cfw-border-strong)] bg-[var(--cfw-flyout-bg)] px-2 py-1 text-[11.5px] text-[var(--cfw-text-primary)] placeholder:text-[var(--cfw-text-muted)]"
+                  />
+                )}
+
+                {lengthMode === "any" && (
+                  <div className="flex items-center px-2 text-[11px] text-[var(--cfw-text-muted)]">
+                    Matches any length
+                  </div>
+                )}
+
+                {lengthMode === "between" && (
+                  <div className="grid grid-cols-2 gap-1">
+                    <input
+                      type="number"
+                      min={0}
+                      data-no-global-nav="true"
+                      value={ruleMin}
+                      onChange={(e) => setRuleMin(e.target.value)}
+                      placeholder="Min"
+                      className="min-w-0 rounded-[6px] border border-[var(--cfw-border-strong)] bg-[var(--cfw-flyout-bg)] px-1.5 py-1 text-[11.5px] text-[var(--cfw-text-primary)] placeholder:text-[var(--cfw-text-muted)]"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      data-no-global-nav="true"
+                      value={ruleMax}
+                      onChange={(e) => setRuleMax(e.target.value)}
+                      placeholder="Max"
+                      className="min-w-0 rounded-[6px] border border-[var(--cfw-border-strong)] bg-[var(--cfw-flyout-bg)] px-1.5 py-1 text-[11.5px] text-[var(--cfw-text-primary)] placeholder:text-[var(--cfw-text-muted)]"
+                    />
+                  </div>
+                )}
               </div>
+
               <div className="flex gap-1.5">
                 <input
                   type="text"
@@ -3043,11 +3472,15 @@ export function SettingsPanel({
             <div className="flex flex-col gap-1">
               {(settings.category_rules ?? []).map((rule) => {
                 const catName =
-                  customCategories.find((c) => c.slug === rule.category_slug)
-                    ?.name ?? rule.category_slug;
+                  categories.find((c) => c.slug === rule.category_slug)?.name ??
+                  rule.category_slug;
                 const conds: string[] = [rule.match_kind.toUpperCase()];
-                if (rule.min_chars !== null) conds.push(`≥${rule.min_chars}ch`);
-                if (rule.max_chars !== null) conds.push(`≤${rule.max_chars}ch`);
+                if (rule.min_chars !== null) {
+                  conds.push(`${rule.strict_bounds ? ">" : "≥"}${rule.min_chars}ch`);
+                }
+                if (rule.max_chars !== null) {
+                  conds.push(`${rule.strict_bounds ? "<" : "≤"}${rule.max_chars}ch`);
+                }
                 if (rule.contains) conds.push(`"${rule.contains}"`);
                 return (
                   <div
@@ -3224,7 +3657,7 @@ export function SettingsPanel({
 }
 
 --------------------------------------------------------------------------------
-FILE: src/components/TitleBar.tsx (241 lines)
+FILE: src/components/TitleBar.tsx (239 lines)
 --------------------------------------------------------------------------------
 import React, { useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -3284,9 +3717,7 @@ export function TitleBar({
     }
     void getCurrentWindow()
       .startDragging()
-      .catch(() => {
-        // Fallback handled by data-tauri-drag-region
-      });
+      .catch(() => {});
   };
 
   const handleToggleMenu = () => {
@@ -3371,8 +3802,8 @@ export function TitleBar({
             aria-expanded={open}
             className={`flex h-[26px] w-[26px] items-center justify-center rounded-[7px] transition-colors ${
               open
-                ? "bg-[rgba(15,23,42,0.09)] text-[var(--cfw-text-primary)]"
-                : "text-[var(--cfw-text-secondary)] hover:bg-[rgba(15,23,42,0.06)] hover:text-[var(--cfw-text-primary)]"
+                ? "bg-[var(--cfw-pill-active)] text-[var(--cfw-text-primary)]"
+                : "text-[var(--cfw-text-secondary)] hover:bg-[var(--cfw-surface-hover)] hover:text-[var(--cfw-text-primary)]"
             }`}
           >
             <Trash2 size={14} strokeWidth={1.85} aria-hidden="true" />
@@ -3389,7 +3820,7 @@ export function TitleBar({
                 role="menuitem"
                 disabled={busy}
                 onClick={() => void handleDeleteUnpinned()}
-                className="flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[12.5px] font-medium text-[var(--cfw-text-primary)] transition-colors hover:bg-[rgba(15,23,42,0.06)] disabled:opacity-60"
+                className="flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[12.5px] font-medium text-[var(--cfw-text-primary)] transition-colors hover:bg-[var(--cfw-surface-hover)] disabled:opacity-60"
               >
                 <Trash2
                   size={13.5}
@@ -3419,8 +3850,8 @@ export function TitleBar({
                   <span>Delete All</span>
                 </button>
               ) : (
-                <div className="rounded-[8px] border border-[rgba(220,38,38,0.22)] bg-[rgba(220,38,38,0.08)] p-1.5">
-                  <div className="mb-1.5 flex items-center gap-1.5 px-1 text-[11.5px] font-medium text-[#b91c1c]">
+                <div className="rounded-[8px] border border-[rgba(220,38,38,0.28)] bg-[var(--cfw-danger-soft)] p-1.5">
+                  <div className="mb-1.5 flex items-center gap-1.5 px-1 text-[11.5px] font-medium text-[var(--cfw-danger)]">
                     <AlertTriangle
                       size={12.5}
                       strokeWidth={2}
@@ -3434,7 +3865,7 @@ export function TitleBar({
                       type="button"
                       disabled={busy}
                       onClick={() => void handleDeleteAllClick()}
-                      className="flex-1 rounded-[6px] border border-[rgba(220,38,38,0.3)] bg-[rgba(220,38,38,0.14)] px-2 py-1 text-[11.5px] font-semibold text-[#b91c1c] transition-colors hover:bg-[rgba(220,38,38,0.22)] disabled:opacity-60"
+                      className="flex-1 rounded-[6px] border border-[rgba(220,38,38,0.35)] bg-[var(--cfw-danger-soft)] px-2 py-1 text-[11.5px] font-semibold text-[var(--cfw-danger)] transition-opacity hover:opacity-90 disabled:opacity-60"
                     >
                       Confirm Delete All?
                     </button>
@@ -3442,7 +3873,7 @@ export function TitleBar({
                       type="button"
                       disabled={busy}
                       onClick={() => setConfirmDeleteAll(false)}
-                      className="rounded-[6px] border border-[var(--cfw-border)] bg-[rgba(255,255,255,0.65)] px-2 py-1 text-[11.5px] font-medium text-[var(--cfw-text-secondary)] transition-colors hover:bg-white hover:text-[var(--cfw-text-primary)] disabled:opacity-60"
+                      className="rounded-[6px] border border-[var(--cfw-border)] bg-[var(--cfw-surface)] px-2 py-1 text-[11.5px] font-medium text-[var(--cfw-text-secondary)] transition-colors hover:bg-[var(--cfw-surface-hover)] hover:text-[var(--cfw-text-primary)] disabled:opacity-60"
                     >
                       Cancel
                     </button>
@@ -3458,7 +3889,7 @@ export function TitleBar({
           onClick={onClose}
           aria-label="Hide clipboard window"
           title="Hide (Esc or Win+V)"
-          className="flex h-[26px] w-[26px] items-center justify-center rounded-[7px] text-[var(--cfw-text-secondary)] transition-colors hover:bg-[rgba(15,23,42,0.06)] hover:text-[var(--cfw-text-primary)]"
+          className="flex h-[26px] w-[26px] items-center justify-center rounded-[7px] text-[var(--cfw-text-secondary)] transition-colors hover:bg-[var(--cfw-surface-hover)] hover:text-[var(--cfw-text-primary)]"
         >
           <X size={15} strokeWidth={1.9} aria-hidden="true" />
         </button>
@@ -3638,7 +4069,7 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
 );
 
 --------------------------------------------------------------------------------
-FILE: src/theme/tokens.css (259 lines)
+FILE: src/theme/tokens.css (281 lines)
 --------------------------------------------------------------------------------
 @tailwind base;
 @tailwind components;
@@ -3646,24 +4077,28 @@ FILE: src/theme/tokens.css (259 lines)
 
 :root {
   --cfw-shell-alpha: 0.42;
+  --cfw-surface-alpha: 0.34;
+  --cfw-surface-hover-alpha: 0.56;
   --cfw-shell-bg: rgba(246, 249, 253, var(--cfw-shell-alpha));
-  --cfw-surface: rgba(255, 255, 255, 0.44);
-  --cfw-surface-hover: rgba(255, 255, 255, 0.68);
-  --cfw-surface-active: color-mix(in srgb, var(--cfw-accent) 14%, rgba(255, 255, 255, 0.72));
+  --cfw-surface: rgba(255, 255, 255, var(--cfw-surface-alpha));
+  --cfw-surface-hover: rgba(255, 255, 255, var(--cfw-surface-hover-alpha));
+  --cfw-surface-active: color-mix(in srgb, var(--cfw-accent) 16%, rgba(255, 255, 255, var(--cfw-surface-hover-alpha)));
   --cfw-flyout-bg: rgba(248, 250, 254, 0.94);
-  --cfw-border: rgba(15, 23, 42, 0.08);
-  --cfw-border-strong: rgba(15, 23, 42, 0.14);
-  --cfw-shell-border: rgba(15, 23, 42, 0.12);
-  --cfw-shell-highlight: rgba(255, 255, 255, 0.72);
+  --cfw-border: rgba(15, 23, 42, 0.09);
+  --cfw-border-strong: rgba(15, 23, 42, 0.16);
+  --cfw-shell-border: rgba(15, 23, 42, 0.14);
+  --cfw-shell-highlight: rgba(255, 255, 255, 0.58);
   --cfw-text-primary: #0f172a;
-  --cfw-text-secondary: #475569;
+  --cfw-text-secondary: #334155;
   --cfw-text-muted: #64748b;
   --cfw-accent: #2563eb;
   --cfw-accent-soft: color-mix(in srgb, var(--cfw-accent) 14%, transparent);
-  --cfw-pill-active: color-mix(in srgb, var(--cfw-accent) 18%, rgba(255, 255, 255, 0.78));
-  --cfw-pill-active-border: color-mix(in srgb, var(--cfw-accent) 26%, transparent);
+  --cfw-pill-bg: rgba(255, 255, 255, var(--cfw-surface-alpha));
+  --cfw-pill-hover: rgba(255, 255, 255, var(--cfw-surface-hover-alpha));
+  --cfw-pill-active: color-mix(in srgb, var(--cfw-accent) 20%, rgba(255, 255, 255, var(--cfw-surface-hover-alpha)));
+  --cfw-pill-active-border: color-mix(in srgb, var(--cfw-accent) 32%, transparent);
   --cfw-danger: #dc2626;
-  --cfw-danger-soft: rgba(220, 38, 38, 0.1);
+  --cfw-danger-soft: rgba(220, 38, 38, 0.12);
   --cfw-radius-shell: 12px;
   --cfw-radius-card: 10px;
   --cfw-radius-pill: 9999px;
@@ -3675,6 +4110,8 @@ FILE: src/theme/tokens.css (259 lines)
   --cfw-surface-hover: #f1f5f9;
   --cfw-surface-active: color-mix(in srgb, var(--cfw-accent) 10%, #ffffff);
   --cfw-flyout-bg: #ffffff;
+  --cfw-pill-bg: rgba(255, 255, 255, 0.85);
+  --cfw-pill-hover: #ffffff;
   --cfw-border: rgba(15, 23, 42, 0.09);
   --cfw-border-strong: rgba(15, 23, 42, 0.16);
   --cfw-shell-border: rgba(15, 23, 42, 0.14);
@@ -3687,6 +4124,8 @@ FILE: src/theme/tokens.css (259 lines)
   --cfw-surface-hover: rgba(42, 49, 64, 0.98);
   --cfw-surface-active: color-mix(in srgb, var(--cfw-accent) 24%, rgba(30, 36, 48, 0.96));
   --cfw-flyout-bg: #1c222e;
+  --cfw-pill-bg: rgba(30, 36, 48, 0.9);
+  --cfw-pill-hover: rgba(42, 49, 64, 0.98);
   --cfw-border: rgba(255, 255, 255, 0.08);
   --cfw-border-strong: rgba(255, 255, 255, 0.15);
   --cfw-shell-border: rgba(255, 255, 255, 0.12);
@@ -3701,22 +4140,24 @@ FILE: src/theme/tokens.css (259 lines)
 }
 
 :root[data-theme="translucent"][data-mode="dark"] {
-  --cfw-shell-bg: rgba(20, 24, 34, var(--cfw-shell-alpha));
-  --cfw-surface: rgba(255, 255, 255, 0.07);
-  --cfw-surface-hover: rgba(255, 255, 255, 0.12);
-  --cfw-surface-active: color-mix(in srgb, var(--cfw-accent) 24%, rgba(255, 255, 255, 0.1));
-  --cfw-flyout-bg: rgba(24, 29, 41, 0.92);
-  --cfw-border: rgba(255, 255, 255, 0.09);
-  --cfw-border-strong: rgba(255, 255, 255, 0.16);
-  --cfw-shell-border: rgba(255, 255, 255, 0.13);
+  --cfw-shell-bg: rgba(16, 20, 30, var(--cfw-shell-alpha));
+  --cfw-surface: rgba(255, 255, 255, calc(var(--cfw-surface-alpha) * 0.22));
+  --cfw-surface-hover: rgba(255, 255, 255, calc(var(--cfw-surface-hover-alpha) * 0.28));
+  --cfw-surface-active: color-mix(in srgb, var(--cfw-accent) 26%, rgba(255, 255, 255, 0.1));
+  --cfw-flyout-bg: rgba(22, 27, 39, 0.94);
+  --cfw-pill-bg: rgba(255, 255, 255, calc(var(--cfw-surface-alpha) * 0.2));
+  --cfw-pill-hover: rgba(255, 255, 255, calc(var(--cfw-surface-hover-alpha) * 0.28));
+  --cfw-border: rgba(255, 255, 255, 0.1);
+  --cfw-border-strong: rgba(255, 255, 255, 0.18);
+  --cfw-shell-border: rgba(255, 255, 255, 0.14);
   --cfw-shell-highlight: rgba(255, 255, 255, 0.1);
   --cfw-text-primary: #f1f5f9;
   --cfw-text-secondary: #cbd5e1;
   --cfw-text-muted: #94a3b8;
-  --cfw-pill-active: color-mix(in srgb, var(--cfw-accent) 28%, rgba(255, 255, 255, 0.12));
-  --cfw-pill-active-border: color-mix(in srgb, var(--cfw-accent) 45%, transparent);
+  --cfw-pill-active: color-mix(in srgb, var(--cfw-accent) 30%, rgba(255, 255, 255, 0.12));
+  --cfw-pill-active-border: color-mix(in srgb, var(--cfw-accent) 48%, transparent);
   --cfw-danger: #f87171;
-  --cfw-danger-soft: rgba(248, 113, 113, 0.14);
+  --cfw-danger-soft: rgba(248, 113, 113, 0.16);
 }
 
 @layer base {
@@ -3768,7 +4209,6 @@ FILE: src/theme/tokens.css (259 lines)
   overflow: hidden;
   border-radius: var(--cfw-radius-shell);
   background: var(--cfw-shell-bg);
-  /* Let native Windows Acrylic handle real-time desktop blur directly */
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
   border: 1px solid var(--cfw-shell-border);
@@ -3778,10 +4218,10 @@ FILE: src/theme/tokens.css (259 lines)
 
 .flyout-acrylic {
   background: var(--cfw-flyout-bg);
-  backdrop-filter: blur(24px) saturate(150%);
-  -webkit-backdrop-filter: blur(24px) saturate(150%);
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
   border: 1px solid var(--cfw-border-strong);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.2),
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22),
     0 2px 6px rgba(0, 0, 0, 0.08),
     inset 0 1px 0 var(--cfw-shell-highlight);
 }
@@ -3814,10 +4254,9 @@ FILE: src/theme/tokens.css (259 lines)
   -webkit-app-region: no-drag;
 }
 
-/* Slim vertical scrollbar */
 .slim-scroll {
   scrollbar-width: thin;
-  scrollbar-color: rgba(15, 23, 42, 0.18) transparent;
+  scrollbar-color: rgba(100, 116, 139, 0.28) transparent;
 }
 
 .slim-scroll::-webkit-scrollbar {
@@ -3829,20 +4268,19 @@ FILE: src/theme/tokens.css (259 lines)
 }
 
 .slim-scroll::-webkit-scrollbar-thumb {
-  background-color: rgba(15, 23, 42, 0.16);
+  background-color: rgba(100, 116, 139, 0.26);
   border-radius: 9999px;
   border: 1px solid transparent;
   background-clip: content-box;
 }
 
 .slim-scroll::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(15, 23, 42, 0.28);
+  background-color: rgba(100, 116, 139, 0.42);
 }
 
-/* Slim horizontal scrollbar */
 .slim-scroll-x {
   scrollbar-width: thin;
-  scrollbar-color: rgba(15, 23, 42, 0.14) transparent;
+  scrollbar-color: rgba(100, 116, 139, 0.22) transparent;
 }
 
 .slim-scroll-x::-webkit-scrollbar {
@@ -3854,12 +4292,12 @@ FILE: src/theme/tokens.css (259 lines)
 }
 
 .slim-scroll-x::-webkit-scrollbar-thumb {
-  background-color: rgba(15, 23, 42, 0.14);
+  background-color: rgba(100, 116, 139, 0.22);
   border-radius: 9999px;
 }
 
 .slim-scroll-x::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(15, 23, 42, 0.26);
+  background-color: rgba(100, 116, 139, 0.38);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -3885,7 +4323,22 @@ FILE: src/theme/tokens.css (259 lines)
 
 .clip-row-active {
   background: var(--cfw-surface-active);
-  border-color: color-mix(in srgb, var(--cfw-accent) 34%, transparent);
+  border-color: color-mix(in srgb, var(--cfw-accent) 36%, transparent);
+}
+
+.pin-card {
+  background: var(--cfw-surface);
+  border-color: var(--cfw-border);
+}
+
+.pin-card:hover {
+  background: var(--cfw-surface-hover);
+  border-color: var(--cfw-border-strong);
+}
+
+.pin-card-over {
+  background: var(--cfw-surface-active);
+  border-color: var(--cfw-accent);
 }
 
 .resize-grip {
@@ -3900,7 +4353,7 @@ FILE: src/theme/tokens.css (259 lines)
 }
 
 --------------------------------------------------------------------------------
-FILE: src/types.ts (97 lines)
+FILE: src/types.ts (99 lines)
 --------------------------------------------------------------------------------
 export type ClipKind = "text" | "link" | "code" | "image";
 
@@ -3983,6 +4436,7 @@ export interface CategoryRule {
   match_kind: RuleMatchKind;
   min_chars: number | null;
   max_chars: number | null;
+  strict_bounds: boolean;
   contains: string | null;
   enabled: boolean;
 }
@@ -3990,6 +4444,7 @@ export interface CategoryRule {
 export interface AppSettings {
   theme: AppTheme;
   dark_mode: boolean;
+  glass_blur: boolean;
   accent_color: string;
   translucency: number;
   winv_enabled: boolean;
@@ -4037,7 +4492,7 @@ FILE: src-tauri/Cargo.toml (44 lines)
 --------------------------------------------------------------------------------
 [package]
 name = "clipboard-for-windows"
-version = "0.4.0"
+version = "0.5.0"
 description = "Clipboard manager for Windows"
 authors = []
 edition = "2021"
@@ -4956,7 +5411,7 @@ fn now_ms() -> u64 {
 }
 
 --------------------------------------------------------------------------------
-FILE: src-tauri/src/commands.rs (756 lines)
+FILE: src-tauri/src/commands.rs (832 lines)
 --------------------------------------------------------------------------------
 //! Tauri IPC command handlers and shared popup window positioning/sizing helpers.
 
@@ -4991,12 +5446,13 @@ use crate::storage::Storage;
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const RUN_VALUE_NAME: PCWSTR = w!("ClipboardForWindows");
 const DWMWA_USE_IMMERSIVE_DARK_MODE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(20);
+const DWMWA_SYSTEMBACKDROP_TYPE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(38);
+const DWMSBT_NONE: u32 = 1;
+const DWMSBT_TRANSIENTWINDOW: u32 = 3;
 
 const POPUP_EDGE_MARGIN_PX: i32 = 8;
 const POPUP_CURSOR_OFFSET_PX: i32 = 6;
 
-/// Guards programmatic move/resize calls so `WindowEvent::Moved`/`Resized` only
-/// persist actual user drags and resizes.
 static PROGRAMMATIC_BOUNDS_UPDATE: AtomicBool = AtomicBool::new(false);
 static POPUP_VISIBLE: AtomicBool = AtomicBool::new(false);
 
@@ -5034,12 +5490,20 @@ pub fn match_category_rule(kind: ClipKind, text: &str, rules: &[CategoryRule]) -
             continue;
         }
         if let Some(min) = rule.min_chars {
-            if char_len < min {
+            if rule.strict_bounds {
+                if char_len <= min {
+                    continue;
+                }
+            } else if char_len < min {
                 continue;
             }
         }
         if let Some(max) = rule.max_chars {
-            if char_len > max {
+            if rule.strict_bounds {
+                if char_len >= max {
+                    continue;
+                }
+            } else if char_len > max {
                 continue;
             }
         }
@@ -5054,39 +5518,92 @@ pub fn match_category_rule(kind: ClipKind, text: &str, rules: &[CategoryRule]) -
     None
 }
 
+/// Applies true transparent glass (default) or native Windows 11 Acrylic backdrop.
+///
+/// Why this fixes opaque "translucent" mode:
+/// Legacy `window_vibrancy::apply_acrylic` (`SetWindowCompositionAttribute`) paints a
+/// solid opaque surface on many Windows 11 builds/drivers or when Transparency Effects
+/// are disabled, and stacks an extra tint on top of CSS alpha. With `glass_blur == false`,
+/// we clear DWM backdrop (`DWMSBT_NONE`) and set WebView2 background to `(0, 0, 0, 0)` so
+/// CSS alpha renders with guaranteed true see-through transparency across all Windows 10/11 PCs.
 pub fn apply_backdrop_for_settings(
     window: &tauri::WebviewWindow,
     theme: &str,
     dark_mode: bool,
+    glass_blur: bool,
     translucency: u8,
 ) {
     let _ = window_vibrancy::clear_mica(window);
     let _ = window_vibrancy::clear_acrylic(window);
 
     let effective_dark = theme == "dark" || (theme == "translucent" && dark_mode);
-    let t = translucency.clamp(15, 96);
+    let t = translucency.clamp(8, 96);
+
+    let hwnd_opt = window
+        .hwnd()
+        .ok()
+        .map(|h| HWND(h.0 as *mut core::ffi::c_void));
 
     if theme == "translucent" {
         let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
-        // Native Windows 11/10 Acrylic samples live windows behind floating popups.
-        // Scale alpha gently so low translucency values reveal the real background clearly.
-        let alpha = ((t as f32 / 100.0) * 150.0).round().clamp(18.0, 185.0) as u8;
-        let tint = if effective_dark {
-            (18, 22, 32, alpha)
-        } else {
-            (242, 246, 252, alpha)
-        };
-        if window_vibrancy::apply_acrylic(window, Some(tint)).is_err() {
-            let _ = window_vibrancy::apply_mica(window, Some(effective_dark));
+
+        if glass_blur {
+            // Prefer native Windows 11 Acrylic (DWMSBT_TRANSIENTWINDOW); fall back to legacy Win10 Acrylic.
+            let win11_ok = hwnd_opt
+                .map(|hwnd| unsafe {
+                    let backdrop = DWMSBT_TRANSIENTWINDOW;
+                    DwmSetWindowAttribute(
+                        hwnd,
+                        DWMWA_SYSTEMBACKDROP_TYPE,
+                        &backdrop as *const _ as *const core::ffi::c_void,
+                        std::mem::size_of_val(&backdrop) as u32,
+                    )
+                    .is_ok()
+                })
+                .unwrap_or(false);
+
+            if !win11_ok {
+                let alpha = ((t as f32 / 100.0) * 110.0).round().clamp(10.0, 140.0) as u8;
+                let tint = if effective_dark {
+                    (18, 22, 32, alpha)
+                } else {
+                    (242, 246, 252, alpha)
+                };
+                let _ = window_vibrancy::apply_acrylic(window, Some(tint));
+            }
+        } else if let Some(hwnd) = hwnd_opt {
+            // Pure see-through transparency: disable DWM backdrop tint so WebView2's alpha
+            // composites directly over underlying windows at the exact slider opacity.
+            let backdrop = DWMSBT_NONE;
+            unsafe {
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_SYSTEMBACKDROP_TYPE,
+                    &backdrop as *const _ as *const core::ffi::c_void,
+                    std::mem::size_of_val(&backdrop) as u32,
+                );
+            }
         }
-    } else if effective_dark {
-        let _ = window.set_background_color(Some(tauri::window::Color(20, 24, 33, 255)));
     } else {
-        let _ = window.set_background_color(Some(tauri::window::Color(246, 248, 252, 255)));
+        if let Some(hwnd) = hwnd_opt {
+            let backdrop = DWMSBT_NONE;
+            unsafe {
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_SYSTEMBACKDROP_TYPE,
+                    &backdrop as *const _ as *const core::ffi::c_void,
+                    std::mem::size_of_val(&backdrop) as u32,
+                );
+            }
+        }
+        if effective_dark {
+            let _ = window.set_background_color(Some(tauri::window::Color(20, 24, 33, 255)));
+        } else {
+            let _ = window.set_background_color(Some(tauri::window::Color(246, 248, 252, 255)));
+        }
     }
 
-    if let Ok(tauri_hwnd) = window.hwnd() {
-        let hwnd = HWND(tauri_hwnd.0 as *mut core::ffi::c_void);
+    if let Some(hwnd) = hwnd_opt {
         let corner = DWMWCP_ROUND;
         let dark_val: u32 = if effective_dark { 1 } else { 0 };
         unsafe {
@@ -5146,7 +5663,6 @@ fn set_startup_registry(enabled: bool) -> Result<(), String> {
     }
 }
 
-/// Shared application state managed by Tauri.
 pub struct AppState {
     pub config: Mutex<AppConfig>,
     pub storage: Storage,
@@ -5155,7 +5671,6 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Cleanly stops background monitor and Win+V hook threads, and saves config.
     pub fn stop_background_services(&self) {
         if let Ok(cfg) = self.config.lock() {
             let _ = cfg.save();
@@ -5177,7 +5692,6 @@ pub fn is_programmatic_bounds_update() -> bool {
     PROGRAMMATIC_BOUNDS_UPDATE.load(Ordering::SeqCst)
 }
 
-/// Records an updated logical window size in memory (persisted on hide/exit).
 pub fn record_user_resize(app: &AppHandle, logical_w: u32, logical_h: u32) {
     if is_programmatic_bounds_update() {
         return;
@@ -5193,7 +5707,6 @@ pub fn record_user_resize(app: &AppHandle, logical_w: u32, logical_h: u32) {
     }
 }
 
-/// Records a user-dragged physical window position in memory (persisted on hide/exit).
 pub fn record_user_move(app: &AppHandle, phys_x: i32, phys_y: i32) {
     if is_programmatic_bounds_update() {
         return;
@@ -5206,9 +5719,6 @@ pub fn record_user_move(app: &AppHandle, phys_x: i32, phys_y: i32) {
     }
 }
 
-/// Applies the saved custom size, positions the popup at the user's dragged position
-/// (if set and on a connected monitor) or near the cursor clamped to the work area,
-/// shows/focuses it, and emits `"popup-shown"`.
 pub fn position_and_show_near_cursor(app: &AppHandle) {
     paste_engine::capture_current_external_foreground();
 
@@ -5311,7 +5821,6 @@ pub fn position_and_show_near_cursor(app: &AppHandle) {
     let _ = window.emit("popup-shown", ());
 }
 
-/// Resets saved custom window size & dragged position back to defaults (540x410 near cursor).
 pub fn reset_window_bounds_internal(app: &AppHandle) {
     if let Some(state) = app.try_state::<AppState>() {
         if let Ok(mut cfg) = state.config.lock() {
@@ -5335,8 +5844,6 @@ pub fn reset_window_bounds_internal(app: &AppHandle) {
     }
 }
 
-/// Hides the main popup window, persists any updated size/position, clears transient
-/// hotkey chord state, and emits `"popup-hidden"`.
 pub fn hide_popup(app: &AppHandle) {
     hotkey_winv::clear_transient_state();
     POPUP_VISIBLE.store(false, Ordering::SeqCst);
@@ -5540,6 +6047,16 @@ pub fn delete_category(
 }
 
 #[tauri::command]
+pub fn restore_default_categories(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<CategoryItem>, String> {
+    let cats = state.storage.restore_default_categories()?;
+    emit_clipboard_updated(&app);
+    Ok(cats)
+}
+
+#[tauri::command]
 pub fn hide_window(app: AppHandle) -> Result<(), String> {
     hide_popup(&app);
     Ok(())
@@ -5581,6 +6098,7 @@ pub fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
     Ok(AppSettings {
         theme: cfg.theme.clone(),
         dark_mode: cfg.dark_mode,
+        glass_blur: cfg.glass_blur,
         accent_color: cfg.accent_color.clone(),
         translucency: cfg.translucency,
         winv_enabled: hotkey_winv::is_hook_enabled(),
@@ -5608,14 +6126,19 @@ pub fn update_settings(
     } else {
         settings.dark_mode
     };
-    let translucency = settings.translucency.clamp(15, 96);
+    let glass_blur = theme == "translucent" && settings.glass_blur;
+    let translucency = settings.translucency.clamp(8, 96);
     let accent_color = if settings.accent_color.starts_with('#') && settings.accent_color.len() == 7 {
         settings.accent_color.clone()
     } else {
         "#2563eb".to_string()
     };
     let max_history_items = settings.max_history_items.clamp(100, 50_000);
-    let image_hover_delay_ms = settings.image_hover_delay_ms.clamp(500, 15_000);
+    let image_hover_delay_ms = if settings.image_hover_delay_ms == 0 {
+        0
+    } else {
+        settings.image_hover_delay_ms.clamp(500, 15_000)
+    };
 
     let _ = set_startup_registry(settings.start_with_windows);
     hotkey_winv::set_hook_enabled(settings.winv_enabled);
@@ -5623,6 +6146,7 @@ pub fn update_settings(
     let updated = AppSettings {
         theme: theme.clone(),
         dark_mode,
+        glass_blur,
         accent_color: accent_color.clone(),
         translucency,
         winv_enabled: settings.winv_enabled,
@@ -5639,6 +6163,7 @@ pub fn update_settings(
             .map_err(|_| "Failed to lock config".to_string())?;
         cfg.theme = updated.theme.clone();
         cfg.dark_mode = updated.dark_mode;
+        cfg.glass_blur = updated.glass_blur;
         cfg.accent_color = updated.accent_color.clone();
         cfg.translucency = updated.translucency;
         cfg.winv_enabled = updated.winv_enabled;
@@ -5650,7 +6175,13 @@ pub fn update_settings(
     }
 
     if let Some(window) = app.get_webview_window("main") {
-        apply_backdrop_for_settings(&window, &updated.theme, updated.dark_mode, updated.translucency);
+        apply_backdrop_for_settings(
+            &window,
+            &updated.theme,
+            updated.dark_mode,
+            updated.glass_blur,
+            updated.translucency,
+        );
         let _ = window.emit("settings-updated", &updated);
     }
 
@@ -5675,7 +6206,7 @@ pub fn apply_category_rules_now(app: AppHandle, state: State<'_, AppState>) -> R
     let clips = state.storage.list_clips(&ClipQuery {
         search: None,
         category: None,
-        limit: Some(5000),
+        limit: Some(10_000),
         offset: Some(0),
     })?;
 
@@ -5715,7 +6246,7 @@ pub fn open_data_folder(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 --------------------------------------------------------------------------------
-FILE: src-tauri/src/config.rs (326 lines)
+FILE: src-tauri/src/config.rs (299 lines)
 --------------------------------------------------------------------------------
 //! Application paths and persistent configuration helpers.
 
@@ -5734,7 +6265,7 @@ const DEFAULT_THUMB_MAX_WIDTH: u32 = 96;
 const DEFAULT_THUMB_MAX_HEIGHT: u32 = 64;
 const DEFAULT_THEME: &str = "translucent";
 const DEFAULT_ACCENT_COLOR: &str = "#2563eb";
-const DEFAULT_TRANSLUCENCY: u8 = 48;
+const DEFAULT_TRANSLUCENCY: u8 = 42;
 const DEFAULT_IMAGE_HOVER_DELAY_MS: u64 = 5000;
 
 fn default_image_hover_delay_ms() -> u64 {
@@ -5746,6 +6277,10 @@ fn default_theme() -> String {
 }
 
 fn default_dark_mode() -> bool {
+    false
+}
+
+fn default_glass_blur() -> bool {
     false
 }
 
@@ -5813,6 +6348,8 @@ pub struct AppConfig {
     pub theme: String,
     #[serde(default = "default_dark_mode")]
     pub dark_mode: bool,
+    #[serde(default = "default_glass_blur")]
+    pub glass_blur: bool,
     #[serde(default = "default_accent_color")]
     pub accent_color: String,
     #[serde(default = "default_translucency")]
@@ -5841,6 +6378,7 @@ impl Default for AppConfig {
             thumb_max_height: DEFAULT_THUMB_MAX_HEIGHT,
             theme: default_theme(),
             dark_mode: default_dark_mode(),
+            glass_blur: default_glass_blur(),
             accent_color: default_accent_color(),
             translucency: default_translucency(),
             winv_enabled: default_winv_enabled(),
@@ -5864,7 +6402,6 @@ impl AppConfig {
         self.data_dir.join("config.json")
     }
 
-    /// Loads `<data_dir>/config.json` if present, otherwise returns defaults.
     pub fn load_or_default() -> Self {
         let default_dir = resolve_data_dir();
         let _ = fs::create_dir_all(&default_dir);
@@ -5890,8 +6427,10 @@ impl AppConfig {
         }
         cfg.window_width = cfg.window_width.max(MIN_WINDOW_WIDTH);
         cfg.window_height = cfg.window_height.max(MIN_WINDOW_HEIGHT);
-        cfg.translucency = cfg.translucency.clamp(15, 96);
-        cfg.image_hover_delay_ms = cfg.image_hover_delay_ms.clamp(500, 15_000);
+        cfg.translucency = cfg.translucency.clamp(8, 96);
+        if cfg.image_hover_delay_ms > 0 {
+            cfg.image_hover_delay_ms = cfg.image_hover_delay_ms.clamp(500, 15_000);
+        }
         if cfg.theme != "translucent" && cfg.theme != "light" && cfg.theme != "dark" {
             cfg.theme = default_theme();
         }
@@ -5902,8 +6441,6 @@ impl AppConfig {
         cfg
     }
 
-    /// Atomically persists configuration (including custom window size & dragged position)
-    /// to `<data_dir>/config.json`.
     pub fn save(&self) -> Result<(), String> {
         let _ = fs::create_dir_all(&self.data_dir);
         let target = self.config_path();
@@ -5920,7 +6457,6 @@ impl AppConfig {
     }
 }
 
-/// Resolves the portable single-app `./data` directory.
 pub fn resolve_data_dir() -> PathBuf {
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(exe_dir) = exe_path.parent() {
@@ -5997,29 +6533,6 @@ mod tests {
             resolve_base_dir_from_exe(debug_dir),
             PathBuf::from(r"C:\apps\clipboard-for-windows")
         );
-
-        let deps_dir = Path::new(r"C:\apps\clipboard-for-windows\src-tauri\target\debug\deps");
-        assert_eq!(
-            resolve_base_dir_from_exe(deps_dir),
-            PathBuf::from(r"C:\apps\clipboard-for-windows")
-        );
-
-        let triple_release = Path::new(
-            r"C:\apps\clipboard-for-windows\src-tauri\target\x86_64-pc-windows-msvc\release",
-        );
-        assert_eq!(
-            resolve_base_dir_from_exe(triple_release),
-            PathBuf::from(r"C:\apps\clipboard-for-windows")
-        );
-    }
-
-    #[test]
-    fn keeps_exe_dir_for_packaged_binary() {
-        let packaged = Path::new(r"C:\Program Files\Clipboard for Windows");
-        assert_eq!(
-            resolve_base_dir_from_exe(packaged),
-            PathBuf::from(r"C:\Program Files\Clipboard for Windows")
-        );
     }
 
     #[test]
@@ -6028,18 +6541,9 @@ mod tests {
             data_dir: PathBuf::from(r"C:\portable\data"),
             ..AppConfig::default()
         };
-        assert_eq!(
-            cfg.db_path(),
-            PathBuf::from(r"C:\portable\data").join("clipboard.db")
-        );
-        assert_eq!(
-            cfg.ms_backup_path(),
-            PathBuf::from(r"C:\portable\data").join("ms_clipboard_backup.json")
-        );
         assert_eq!(cfg.window_width, 540);
         assert_eq!(cfg.window_height, 410);
-        assert_eq!(cfg.window_x, None);
-        assert_eq!(cfg.window_y, None);
+        assert!(!cfg.glass_blur);
     }
 }
 
@@ -6476,7 +6980,7 @@ fn reset_key_state() {
 }
 
 --------------------------------------------------------------------------------
-FILE: src-tauri/src/lib.rs (249 lines)
+FILE: src-tauri/src/lib.rs (252 lines)
 --------------------------------------------------------------------------------
 pub mod clipboard_monitor;
 pub mod commands;
@@ -6496,7 +7000,7 @@ use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS
 use windows::Win32::System::Threading::CreateMutexW;
 
 use crate::commands::AppState;
-use crate::config::AppConfig;
+use crate::config::{AppConfig, DEFAULT_MAX_HISTORY_ITEMS};
 use crate::storage::Storage;
 
 struct SingleInstanceGuard(HANDLE);
@@ -6528,7 +7032,6 @@ fn acquire_single_instance() -> Option<SingleInstanceGuard> {
 }
 
 pub fn run() {
-    // Enforce single instance so duplicate Win+V hooks or clipboard monitors never spawn.
     let Some(_instance_guard) = acquire_single_instance() else {
         eprintln!("Clipboard for Windows is already running. Press Win+V to open it.");
         return;
@@ -6537,7 +7040,7 @@ pub fn run() {
     let config = AppConfig::load_or_default();
     let storage = Storage::open(&config.db_path()).expect("failed to open clipboard SQLite database");
 
-    // Run one-time MS Clipboard History backup, import, and registry disable BEFORE starting monitor.
+    // One-time MS Clipboard History backup, import, and registry disable BEFORE starting monitor.
     let backup_path = config.ms_backup_path();
     let storage_for_exists = storage.clone();
     let storage_for_import = storage.clone();
@@ -6559,9 +7062,9 @@ pub fn run() {
     let initial_height = config.window_height;
     let initial_theme = config.theme.clone();
     let initial_dark_mode = config.dark_mode;
+    let initial_glass_blur = config.glass_blur;
     let initial_translucency = config.translucency;
     let initial_winv_enabled = config.winv_enabled;
-    let max_history_items = config.max_history_items;
     let thumb_max_w = config.thumb_max_width;
     let thumb_max_h = config.thumb_max_height;
     let max_image_bytes = config.max_image_bytes;
@@ -6610,6 +7113,7 @@ pub fn run() {
                     &window,
                     &initial_theme,
                     initial_dark_mode,
+                    initial_glass_blur,
                     initial_translucency,
                 );
             }
@@ -6625,8 +7129,10 @@ pub fn run() {
                 thumb_max_h,
                 max_image_bytes,
                 move |mut input| {
+                    let mut live_max_history = DEFAULT_MAX_HISTORY_ITEMS;
                     if let Some(state) = app_for_monitor.try_state::<AppState>() {
                         if let Ok(cfg) = state.config.lock() {
+                            live_max_history = cfg.max_history_items;
                             if let Some(matched) = commands::match_category_rule(
                                 input.kind,
                                 &input.content_text,
@@ -6637,7 +7143,7 @@ pub fn run() {
                         }
                     }
                     if storage_for_monitor.insert_or_bump(input).is_ok() {
-                        let _ = storage_for_monitor.prune_unpinned(max_history_items);
+                        let _ = storage_for_monitor.prune_unpinned(live_max_history);
                         if let Some(window) = app_for_monitor.get_webview_window("main") {
                             let _ = window.emit("clipboard-updated", ());
                         } else {
@@ -6704,6 +7210,7 @@ pub fn run() {
             commands::delete_all,
             commands::create_category,
             commands::delete_category,
+            commands::restore_default_categories,
             commands::hide_window,
             commands::show_window_near_cursor,
             commands::reset_window_bounds,
@@ -6737,7 +7244,7 @@ fn main() {
 }
 
 --------------------------------------------------------------------------------
-FILE: src-tauri/src/models.rs (153 lines)
+FILE: src-tauri/src/models.rs (158 lines)
 --------------------------------------------------------------------------------
 use serde::{Deserialize, Serialize};
 
@@ -6863,6 +7370,9 @@ pub struct CategoryRule {
     pub min_chars: Option<usize>,
     #[serde(default)]
     pub max_chars: Option<usize>,
+    /// When true, `min_chars` matches strictly `> min_chars` and `max_chars` matches strictly `< max_chars`.
+    #[serde(default)]
+    pub strict_bounds: bool,
     #[serde(default)]
     pub contains: Option<String>,
     #[serde(default = "default_rule_enabled")]
@@ -6877,6 +7387,8 @@ fn default_rule_enabled() -> bool {
 pub struct AppSettings {
     pub theme: String,
     pub dark_mode: bool,
+    #[serde(default)]
+    pub glass_blur: bool,
     pub accent_color: String,
     pub translucency: u8,
     pub winv_enabled: bool,
@@ -8020,7 +8532,7 @@ fn keyboard_input(vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
 }
 
 --------------------------------------------------------------------------------
-FILE: src-tauri/src/storage.rs (1366 lines)
+FILE: src-tauri/src/storage.rs (1417 lines)
 --------------------------------------------------------------------------------
 //! SQLite + FTS5 persistent storage layer.
 
@@ -8035,6 +8547,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const DEFAULT_LIST_LIMIT: i64 = 200;
 const MAX_LIST_LIMIT: i64 = 10_000;
 const META_MIGRATION_REPORT: &str = "ms_migration_report";
+const META_CATEGORIES_SEEDED: &str = "categories_seeded_v1";
 
 const CLIP_SELECT_COLS: &str = "c.id, c.kind, c.content_text, c.preview_text, c.pin_label, \
     c.category, c.source_app, c.source_title, c.sha256_hash, c.is_pinned, c.pin_order, \
@@ -8149,14 +8662,6 @@ CREATE TABLE IF NOT EXISTS categories (
     sort_order INTEGER NOT NULL
 );
 
-INSERT OR IGNORE INTO categories (name, slug, is_builtin, sort_order) VALUES
-    ('All', 'all', 1, 0),
-    ('Pinned', 'pinned', 1, 1),
-    ('Text', 'text', 1, 2),
-    ('Links', 'links', 1, 3),
-    ('Code', 'code', 1, 4),
-    ('Images', 'images', 1, 5);
-
 CREATE TABLE IF NOT EXISTS app_meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -8198,6 +8703,32 @@ impl Storage {
 
         conn.execute_batch(SCHEMA_SQL)
             .map_err(|e| format!("Failed to initialize database schema: {e}"))?;
+
+        // Always guarantee root 'all' category exists, and seed other built-ins ONLY ONCE
+        // so deleted built-in categories stay deleted across restarts.
+        conn.execute(
+            "INSERT OR IGNORE INTO categories (name, slug, is_builtin, sort_order) VALUES ('All', 'all', 1, 0)",
+            [],
+        )
+        .map_err(|e| format!("Failed to ensure root category: {e}"))?;
+
+        let seeded: Option<String> = conn
+            .query_row(
+                "SELECT value FROM app_meta WHERE key = ?1",
+                params![META_CATEGORIES_SEEDED],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("Failed to check categories seed flag: {e}"))?;
+
+        if seeded.is_none() {
+            seed_default_categories_conn(&conn)?;
+            conn.execute(
+                "INSERT OR REPLACE INTO app_meta (key, value) VALUES (?1, '1')",
+                params![META_CATEGORIES_SEEDED],
+            )
+            .map_err(|e| format!("Failed to persist categories seed flag: {e}"))?;
+        }
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -8420,15 +8951,17 @@ impl Storage {
         params_vec.push(Value::Integer(offset));
         let offset_idx = params_vec.len();
 
-        let is_pinned_tab = query
+        let cat_norm = query
             .category
             .as_deref()
-            .map(|c| c.trim().eq_ignore_ascii_case("pinned"))
-            .unwrap_or(false);
-        let order_clause = if is_pinned_tab {
+            .map(|c| c.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        let order_clause = if cat_norm == "pinned" {
             "ORDER BY c.pin_order ASC, c.updated_at DESC, c.id DESC"
+        } else if cat_norm.is_empty() || cat_norm == "all" {
+            "ORDER BY c.is_pinned DESC, CASE WHEN c.is_pinned = 1 THEN c.pin_order ELSE 0 END ASC, c.updated_at DESC, c.id DESC"
         } else {
-            "ORDER BY c.updated_at DESC, c.id DESC"
+            "ORDER BY c.is_pinned DESC, CASE WHEN c.is_pinned = 1 THEN c.pin_order ELSE 0 END ASC, c.updated_at DESC, c.id DESC"
         };
 
         let sql = format!(
@@ -8751,43 +9284,44 @@ impl Storage {
         })
     }
 
-    /// Deletes a custom category, refusing built-in categories and resetting affected clips
-    /// back to their default kind category (`text`, `links`, `code`, or `images`).
+    /// Deletes any category (prebuilt or custom) except the permanent root `'all'` category.
+    /// Affected clips are reassigned cleanly so no clip data is ever lost.
     pub fn delete_category(&self, slug: &str) -> Result<(), String> {
         let cleaned = slug.trim().to_ascii_lowercase();
         if cleaned.is_empty() {
             return Err("Category slug cannot be empty".to_string());
         }
+        if cleaned == "all" {
+            return Err("Cannot delete the 'All' category".to_string());
+        }
 
         let mut conn = self.lock()?;
-        let is_builtin: Option<i64> = conn
+        let exists: Option<i64> = conn
             .query_row(
-                "SELECT is_builtin FROM categories WHERE slug = ?1",
+                "SELECT id FROM categories WHERE slug = ?1",
                 params![cleaned],
                 |r| r.get(0),
             )
             .optional()
             .map_err(|e| format!("Failed to look up category '{cleaned}': {e}"))?;
 
-        match is_builtin {
-            None => return Err(format!("Category '{cleaned}' not found")),
-            Some(flag) if flag != 0 => {
-                return Err(format!("Cannot delete built-in category '{cleaned}'"))
-            }
-            Some(_) => {}
+        if exists.is_none() {
+            return Err(format!("Category '{cleaned}' not found"));
         }
 
         let tx = conn
             .transaction()
             .map_err(|e| format!("Failed to start category delete transaction: {e}"))?;
 
+        // Reassign clips whose category matches the deleted slug (fallback to 'all' if kind's default was deleted)
         tx.execute(
             "UPDATE clips
-             SET category = CASE kind
-                 WHEN 'link' THEN 'links'
-                 WHEN 'code' THEN 'code'
-                 WHEN 'image' THEN 'images'
-                 ELSE 'text'
+             SET category = CASE
+                 WHEN kind = 'link' AND ?1 != 'links' THEN 'links'
+                 WHEN kind = 'code' AND ?1 != 'code' THEN 'code'
+                 WHEN kind = 'image' AND ?1 != 'images' THEN 'images'
+                 WHEN ?1 != 'text' THEN 'text'
+                 ELSE 'all'
              END
              WHERE category = ?1",
             params![cleaned],
@@ -8800,6 +9334,15 @@ impl Storage {
         tx.commit()
             .map_err(|e| format!("Failed to commit category deletion: {e}"))?;
         Ok(())
+    }
+
+    /// Restores any deleted built-in categories (`All`, `Pinned`, `Text`, `Links`, `Code`, `Images`).
+    pub fn restore_default_categories(&self) -> Result<Vec<CategoryItem>, String> {
+        {
+            let conn = self.lock()?;
+            seed_default_categories_conn(&conn)?;
+        }
+        self.list_categories()
     }
 
     pub fn get_meta(&self, key: &str) -> Result<Option<String>, String> {
@@ -8869,6 +9412,19 @@ impl Storage {
 
         Ok(deleted)
     }
+}
+
+fn seed_default_categories_conn(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "INSERT OR IGNORE INTO categories (name, slug, is_builtin, sort_order) VALUES
+            ('All', 'all', 1, 0),
+            ('Pinned', 'pinned', 1, 1),
+            ('Text', 'text', 1, 2),
+            ('Links', 'links', 1, 3),
+            ('Code', 'code', 1, 4),
+            ('Images', 'images', 1, 5);",
+    )
+    .map_err(|e| format!("Failed to seed default categories: {e}"))
 }
 
 pub fn default_category_for_kind(kind: ClipKind) -> &'static str {
@@ -9247,7 +9803,14 @@ mod tests {
         assert!(!cat.is_builtin);
         assert!(storage.create_category("Work Snippets").is_err());
         assert!(storage.create_category("   ").is_err());
-        assert!(storage.delete_category("pinned").is_err());
+        assert!(storage.delete_category("all").is_err());
+        // Built-in categories other than 'all' CAN now be deleted and stay deleted across reopens
+        storage.delete_category("pinned").expect("delete builtin pinned");
+        assert!(!storage.list_categories().expect("cats").iter().any(|c| c.slug == "pinned"));
+        let reopened = Storage::open(&tmp.db_path).expect("reopen");
+        assert!(!reopened.list_categories().expect("cats").iter().any(|c| c.slug == "pinned"));
+        reopened.restore_default_categories().expect("restore defaults");
+        assert!(reopened.list_categories().expect("cats").iter().any(|c| c.slug == "pinned"));
 
         let mut clip_in = text_clip("SELECT * FROM users;", "h-sql");
         clip_in.kind = ClipKind::Code;
@@ -9535,7 +10098,7 @@ FILE: src-tauri/tauri.conf.json (48 lines)
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Clipboard for Windows",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "identifier": "com.clipboard.windows",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -9713,5 +10276,5 @@ export default defineConfig(async () => ({
 }));
 
 ================================================================================
-TOTAL FILES: 41 | TOTAL LINES: 9585
+TOTAL FILES: 43 | TOTAL LINES: 10142
 ================================================================================

@@ -3,12 +3,12 @@ import {
   Check,
   Filter,
   FolderOpen,
+  Moon,
   Plus,
   RotateCcw,
   Settings,
   Sparkles,
   Sun,
-  Moon,
   Trash2,
   X,
 } from "lucide-react";
@@ -27,6 +27,7 @@ export interface SettingsPanelProps {
   onClose: () => void;
   onCreateCategory: (name: string) => Promise<void> | void;
   onDeleteCategory: (slug: string) => Promise<void> | void;
+  onRestoreDefaultCategories: () => Promise<void> | void;
   onApplyRulesNow: () => Promise<void> | void;
   onResetBounds: () => void;
   onOpenDataFolder: () => void;
@@ -51,12 +52,15 @@ const THEME_OPTIONS: Array<{ id: AppTheme; label: string; icon: typeof Sparkles 
 
 const HISTORY_LIMITS = [1000, 5000, 10000, 25000];
 const HOVER_DELAYS = [
+  { label: "Off", ms: 0 },
   { label: "1s", ms: 1000 },
   { label: "2s", ms: 2000 },
   { label: "3s", ms: 3000 },
   { label: "5s", ms: 5000 },
   { label: "8s", ms: 8000 },
 ];
+
+type LengthMode = "any" | "gt" | "lt" | "between";
 
 export function SettingsPanel({
   settings,
@@ -65,6 +69,7 @@ export function SettingsPanel({
   onClose,
   onCreateCategory,
   onDeleteCategory,
+  onRestoreDefaultCategories,
   onApplyRulesNow,
   onResetBounds,
   onOpenDataFolder,
@@ -73,15 +78,22 @@ export function SettingsPanel({
   const [newCatName, setNewCatName] = useState("");
   const [ruleSlug, setRuleSlug] = useState("");
   const [ruleKind, setRuleKind] = useState<RuleMatchKind>("link");
+  const [lengthMode, setLengthMode] = useState<LengthMode>("gt");
   const [ruleMin, setRuleMin] = useState("");
   const [ruleMax, setRuleMax] = useState("");
   const [ruleContains, setRuleContains] = useState("");
 
-  const customCategories = categories.filter((c) => !c.is_builtin);
+  // All manageable categories (prebuilt + custom, excluding permanent 'all')
+  const manageableCategories = categories.filter((c) => c.slug !== "all");
+  // Categories that can receive auto-filtered clips (exclude 'all' and 'pinned')
+  const ruleTargetCategories = categories.filter(
+    (c) => c.slug !== "all" && c.slug !== "pinned",
+  );
+
   const activeRuleSlug =
-    ruleSlug && customCategories.some((c) => c.slug === ruleSlug)
+    ruleSlug && ruleTargetCategories.some((c) => c.slug === ruleSlug)
       ? ruleSlug
-      : customCategories[0]?.slug ?? "";
+      : ruleTargetCategories[0]?.slug ?? "";
 
   const patch = (partial: Partial<AppSettings>) => {
     const next: AppSettings = { ...settings, ...partial };
@@ -99,14 +111,50 @@ export function SettingsPanel({
 
   const handleAddRule = () => {
     if (!activeRuleSlug) return;
-    const minVal = ruleMin.trim() === "" ? null : Math.max(0, Number(ruleMin));
-    const maxVal = ruleMax.trim() === "" ? null : Math.max(0, Number(ruleMax));
+
+    let minVal: number | null = null;
+    let maxVal: number | null = null;
+    let strictBounds = false;
+
+    if (lengthMode === "gt") {
+      if (ruleMin.trim() !== "") {
+        const parsed = Math.max(0, Math.floor(Number(ruleMin)));
+        if (Number.isFinite(parsed)) {
+          minVal = parsed;
+          strictBounds = true;
+        }
+      }
+    } else if (lengthMode === "lt") {
+      if (ruleMax.trim() !== "") {
+        const parsed = Math.max(0, Math.floor(Number(ruleMax)));
+        if (Number.isFinite(parsed)) {
+          maxVal = parsed;
+          strictBounds = true;
+        }
+      }
+    } else if (lengthMode === "between") {
+      if (ruleMin.trim() !== "") {
+        const parsed = Math.max(0, Math.floor(Number(ruleMin)));
+        if (Number.isFinite(parsed)) minVal = parsed;
+      }
+      if (ruleMax.trim() !== "") {
+        const parsed = Math.max(0, Math.floor(Number(ruleMax)));
+        if (Number.isFinite(parsed)) maxVal = parsed;
+      }
+      if (minVal !== null && maxVal !== null && minVal > maxVal) {
+        const swap = minVal;
+        minVal = maxVal;
+        maxVal = swap;
+      }
+    }
+
     const newRule: CategoryRule = {
       id: `rule_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       category_slug: activeRuleSlug,
       match_kind: ruleKind,
-      min_chars: minVal !== null && Number.isFinite(minVal) ? minVal : null,
-      max_chars: maxVal !== null && Number.isFinite(maxVal) ? maxVal : null,
+      min_chars: minVal,
+      max_chars: maxVal,
+      strict_bounds: strictBounds,
       contains: ruleContains.trim() || null,
       enabled: true,
     };
@@ -153,10 +201,10 @@ export function SettingsPanel({
       </div>
 
       <div className="flex flex-col gap-3">
-        {/* Theme */}
+        {/* Theme & Transparency */}
         <section className="rounded-[10px] border border-[var(--cfw-border)] bg-[var(--cfw-surface)] p-2.5">
           <div className="mb-2 text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--cfw-text-muted)]">
-            Theme
+            Theme & Transparency
           </div>
           <div className="grid grid-cols-3 gap-1.5">
             {THEME_OPTIONS.map((opt) => {
@@ -205,10 +253,38 @@ export function SettingsPanel({
                 </button>
               </div>
 
+              <div className="flex items-center justify-between text-[12px]">
+                <div>
+                  <div className="font-medium text-[var(--cfw-text-primary)]">
+                    Windows Acrylic blur
+                  </div>
+                  <div className="text-[10.5px] text-[var(--cfw-text-muted)]">
+                    Off = true see-through transparency on all PCs
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.glass_blur}
+                  onClick={() => patch({ glass_blur: !settings.glass_blur })}
+                  className={`relative h-[20px] w-[36px] shrink-0 rounded-full transition-colors ${
+                    settings.glass_blur
+                      ? "bg-[var(--cfw-accent)]"
+                      : "bg-[rgba(100,116,139,0.35)]"
+                  }`}
+                >
+                  <span
+                    className={`absolute top-[2px] h-[16px] w-[16px] rounded-full bg-white shadow transition-transform ${
+                      settings.glass_blur ? "left-[18px]" : "left-[2px]"
+                    }`}
+                  />
+                </button>
+              </div>
+
               <div>
                 <div className="mb-1 flex items-center justify-between text-[11.5px]">
                   <span className="text-[var(--cfw-text-secondary)]">
-                    Glass opacity (lower = more see-through)
+                    Window opacity (lower = more transparent)
                   </span>
                   <span className="tabular-nums font-medium text-[var(--cfw-text-primary)]">
                     {settings.translucency}%
@@ -216,7 +292,7 @@ export function SettingsPanel({
                 </div>
                 <input
                   type="range"
-                  min={15}
+                  min={8}
                   max={96}
                   step={1}
                   value={settings.translucency}
@@ -274,10 +350,21 @@ export function SettingsPanel({
           </div>
         </section>
 
-        {/* Manage Categories */}
+        {/* Manage Categories (Prebuilt + Custom) */}
         <section className="rounded-[10px] border border-[var(--cfw-border)] bg-[var(--cfw-surface)] p-2.5 flex flex-col gap-2">
-          <div className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--cfw-text-muted)]">
-            Manage Categories
+          <div className="flex items-center justify-between">
+            <div className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--cfw-text-muted)]">
+              Manage Categories (Prebuilt & Custom)
+            </div>
+            <button
+              type="button"
+              onClick={() => void onRestoreDefaultCategories()}
+              title="Restore any deleted built-in categories"
+              className="flex items-center gap-1 rounded-[6px] border border-[var(--cfw-border)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--cfw-text-secondary)] hover:bg-[var(--cfw-surface-hover)] hover:text-[var(--cfw-text-primary)]"
+            >
+              <RotateCcw size={10.5} strokeWidth={2} />
+              <span>Restore Defaults</span>
+            </button>
           </div>
 
           <div className="flex gap-1.5">
@@ -305,24 +392,29 @@ export function SettingsPanel({
             </button>
           </div>
 
-          {customCategories.length === 0 ? (
+          {manageableCategories.length === 0 ? (
             <div className="text-[11.5px] text-[var(--cfw-text-muted)]">
-              No custom categories yet. Add one above to organize or auto-filter clips.
+              Only &quot;All&quot; is active. Add a category above or click Restore Defaults.
             </div>
           ) : (
             <div className="flex flex-col gap-1">
-              {customCategories.map((cat) => (
+              {manageableCategories.map((cat) => (
                 <div
                   key={cat.slug}
                   className="flex items-center justify-between rounded-[7px] border border-[var(--cfw-border)] px-2.5 py-1"
                 >
-                  <div className="min-w-0 flex items-center gap-2">
+                  <div className="min-w-0 flex items-center gap-1.5">
                     <span className="truncate text-[12px] font-medium text-[var(--cfw-text-primary)]">
                       {cat.name}
                     </span>
                     <span className="rounded-full bg-[var(--cfw-accent-soft)] px-1.5 py-[1px] text-[10px] font-medium text-[var(--cfw-accent)]">
                       {cat.clip_count}
                     </span>
+                    {cat.is_builtin && (
+                      <span className="rounded bg-[var(--cfw-surface-hover)] px-1.5 py-[1px] text-[9.5px] font-medium text-[var(--cfw-text-muted)]">
+                        Prebuilt
+                      </span>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -363,9 +455,9 @@ export function SettingsPanel({
             )}
           </div>
 
-          {customCategories.length === 0 ? (
+          {ruleTargetCategories.length === 0 ? (
             <div className="text-[11.5px] text-[var(--cfw-text-muted)]">
-              Create a custom category above to attach auto-filter rules.
+              Create or restore a category above to attach auto-filter rules.
             </div>
           ) : (
             <div className="flex flex-col gap-1.5 rounded-[8px] border border-[var(--cfw-border)] p-2">
@@ -375,7 +467,7 @@ export function SettingsPanel({
                   onChange={(e) => setRuleSlug(e.target.value)}
                   className="rounded-[6px] border border-[var(--cfw-border-strong)] bg-[var(--cfw-flyout-bg)] px-2 py-1 text-[11.5px] text-[var(--cfw-text-primary)]"
                 >
-                  {customCategories.map((c) => (
+                  {ruleTargetCategories.map((c) => (
                     <option key={c.slug} value={c.slug}>
                       → {c.name}
                     </option>
@@ -389,29 +481,76 @@ export function SettingsPanel({
                   <option value="link">Links only</option>
                   <option value="text">Text only</option>
                   <option value="code">Code only</option>
-                  <option value="any">Any text/link/code</option>
+                  <option value="any">Any text / link / code</option>
                 </select>
               </div>
+
               <div className="grid grid-cols-2 gap-1.5">
-                <input
-                  type="number"
-                  min={0}
-                  data-no-global-nav="true"
-                  value={ruleMin}
-                  onChange={(e) => setRuleMin(e.target.value)}
-                  placeholder="Min chars (≥)"
-                  className="rounded-[6px] border border-[var(--cfw-border-strong)] bg-[var(--cfw-flyout-bg)] px-2 py-1 text-[11.5px] text-[var(--cfw-text-primary)] placeholder:text-[var(--cfw-text-muted)]"
-                />
-                <input
-                  type="number"
-                  min={0}
-                  data-no-global-nav="true"
-                  value={ruleMax}
-                  onChange={(e) => setRuleMax(e.target.value)}
-                  placeholder="Max chars (≤)"
-                  className="rounded-[6px] border border-[var(--cfw-border-strong)] bg-[var(--cfw-flyout-bg)] px-2 py-1 text-[11.5px] text-[var(--cfw-text-primary)] placeholder:text-[var(--cfw-text-muted)]"
-                />
+                <select
+                  value={lengthMode}
+                  onChange={(e) => setLengthMode(e.target.value as LengthMode)}
+                  className="rounded-[6px] border border-[var(--cfw-border-strong)] bg-[var(--cfw-flyout-bg)] px-2 py-1 text-[11.5px] text-[var(--cfw-text-primary)]"
+                >
+                  <option value="gt">Greater than (&gt; X chars)</option>
+                  <option value="lt">Less than (&lt; X chars)</option>
+                  <option value="between">Between (min – max)</option>
+                  <option value="any">Any length</option>
+                </select>
+
+                {lengthMode === "gt" && (
+                  <input
+                    type="number"
+                    min={0}
+                    data-no-global-nav="true"
+                    value={ruleMin}
+                    onChange={(e) => setRuleMin(e.target.value)}
+                    placeholder="More than X chars"
+                    className="rounded-[6px] border border-[var(--cfw-border-strong)] bg-[var(--cfw-flyout-bg)] px-2 py-1 text-[11.5px] text-[var(--cfw-text-primary)] placeholder:text-[var(--cfw-text-muted)]"
+                  />
+                )}
+
+                {lengthMode === "lt" && (
+                  <input
+                    type="number"
+                    min={1}
+                    data-no-global-nav="true"
+                    value={ruleMax}
+                    onChange={(e) => setRuleMax(e.target.value)}
+                    placeholder="Less than X chars"
+                    className="rounded-[6px] border border-[var(--cfw-border-strong)] bg-[var(--cfw-flyout-bg)] px-2 py-1 text-[11.5px] text-[var(--cfw-text-primary)] placeholder:text-[var(--cfw-text-muted)]"
+                  />
+                )}
+
+                {lengthMode === "any" && (
+                  <div className="flex items-center px-2 text-[11px] text-[var(--cfw-text-muted)]">
+                    Matches any length
+                  </div>
+                )}
+
+                {lengthMode === "between" && (
+                  <div className="grid grid-cols-2 gap-1">
+                    <input
+                      type="number"
+                      min={0}
+                      data-no-global-nav="true"
+                      value={ruleMin}
+                      onChange={(e) => setRuleMin(e.target.value)}
+                      placeholder="Min"
+                      className="min-w-0 rounded-[6px] border border-[var(--cfw-border-strong)] bg-[var(--cfw-flyout-bg)] px-1.5 py-1 text-[11.5px] text-[var(--cfw-text-primary)] placeholder:text-[var(--cfw-text-muted)]"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      data-no-global-nav="true"
+                      value={ruleMax}
+                      onChange={(e) => setRuleMax(e.target.value)}
+                      placeholder="Max"
+                      className="min-w-0 rounded-[6px] border border-[var(--cfw-border-strong)] bg-[var(--cfw-flyout-bg)] px-1.5 py-1 text-[11.5px] text-[var(--cfw-text-primary)] placeholder:text-[var(--cfw-text-muted)]"
+                    />
+                  </div>
+                )}
               </div>
+
               <div className="flex gap-1.5">
                 <input
                   type="text"
@@ -436,11 +575,15 @@ export function SettingsPanel({
             <div className="flex flex-col gap-1">
               {(settings.category_rules ?? []).map((rule) => {
                 const catName =
-                  customCategories.find((c) => c.slug === rule.category_slug)
-                    ?.name ?? rule.category_slug;
+                  categories.find((c) => c.slug === rule.category_slug)?.name ??
+                  rule.category_slug;
                 const conds: string[] = [rule.match_kind.toUpperCase()];
-                if (rule.min_chars !== null) conds.push(`≥${rule.min_chars}ch`);
-                if (rule.max_chars !== null) conds.push(`≤${rule.max_chars}ch`);
+                if (rule.min_chars !== null) {
+                  conds.push(`${rule.strict_bounds ? ">" : "≥"}${rule.min_chars}ch`);
+                }
+                if (rule.max_chars !== null) {
+                  conds.push(`${rule.strict_bounds ? "<" : "≤"}${rule.max_chars}ch`);
+                }
                 if (rule.contains) conds.push(`"${rule.contains}"`);
                 return (
                   <div

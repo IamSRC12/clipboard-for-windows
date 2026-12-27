@@ -1,15 +1,32 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, Code2, Copy, FileText, GripVertical, Link2, Pin, Tag, Trash2 } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  Code2,
+  Copy,
+  FileText,
+  GripVertical,
+  Link2,
+  Pin,
+  Tag,
+  Trash2,
+} from "lucide-react";
 import type { CategoryItem, ClipItem } from "../types";
 
 export interface ClipRowProps {
   item: ClipItem;
   isActive: boolean;
-  customCategories: CategoryItem[];
+  assignableCategories: CategoryItem[];
   nowTick: number;
   imageHoverDelayMs?: number;
   onImageHoverPreview?: (item: ClipItem) => void;
+  onImageHoverCancel?: () => void;
   showDragHandle?: boolean;
+  canMoveUp?: boolean;
+  canMoveDown?: boolean;
+  onMoveUp?: () => void;
+  onMoveDown?: () => void;
   onSelect: () => void;
   onPaste: () => void;
   onCopy: () => void;
@@ -67,7 +84,7 @@ function getPreviewLine(item: ClipItem): string {
 function AppIconBadge({ item }: { item: ClipItem }): JSX.Element {
   const src = (item.source_app || "").toLowerCase();
 
-  if (src.includes("code.exe") || src.includes("cursor.exe") || /(vscode|code|cursor)/.test(src)) {
+  if (src.includes("code.exe") || src.includes("cursor.exe") || /\b(vscode|code|cursor)\b/.test(src)) {
     return (
       <span
         className="w-7 h-7 rounded-[7px] shrink-0 flex items-center justify-center"
@@ -218,11 +235,16 @@ function AppIconBadge({ item }: { item: ClipItem }): JSX.Element {
 export const ClipRow: React.FC<ClipRowProps> = ({
   item,
   isActive,
-  customCategories,
+  assignableCategories,
   nowTick,
   imageHoverDelayMs = 5000,
   onImageHoverPreview,
+  onImageHoverCancel,
   showDragHandle = false,
+  canMoveUp = false,
+  canMoveDown = false,
+  onMoveUp,
+  onMoveDown,
   onSelect,
   onPaste,
   onCopy,
@@ -233,6 +255,14 @@ export const ClipRow: React.FC<ClipRowProps> = ({
   const [catMenuOpen, setCatMenuOpen] = useState(false);
   const catMenuRef = useRef<HTMLDivElement>(null);
   const hoverTimerRef = useRef<number | null>(null);
+
+  const cancelHover = () => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    onImageHoverCancel?.();
+  };
 
   useEffect(() => {
     return () => {
@@ -253,13 +283,6 @@ export const ClipRow: React.FC<ClipRowProps> = ({
       hoverTimerRef.current = null;
       onImageHoverPreview(item);
     }, imageHoverDelayMs);
-  };
-
-  const handleMouseLeave = () => {
-    if (hoverTimerRef.current !== null) {
-      window.clearTimeout(hoverTimerRef.current);
-      hoverTimerRef.current = null;
-    }
   };
 
   useEffect(() => {
@@ -285,7 +308,9 @@ export const ClipRow: React.FC<ClipRowProps> = ({
 
   const preview = getPreviewLine(item);
   const relativeTime = formatRelativeTime(item.updated_at, nowTick);
-  const assignedCustom = customCategories.find((c) => c.slug === item.category);
+  const assignedCustom = assignableCategories.find(
+    (c) => !c.is_builtin && c.slug === item.category,
+  );
   const defaultSlug = defaultCategorySlugForKind(item.kind);
 
   const handleRowKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -301,12 +326,21 @@ export const ClipRow: React.FC<ClipRowProps> = ({
       role="option"
       aria-selected={isActive}
       tabIndex={-1}
-      onClick={onPaste}
+      onClick={() => {
+        cancelHover();
+        onPaste();
+      }}
       onFocus={onSelect}
       onMouseEnter={handleMouseEnter}
-      onMouseLeave={handleMouseLeave}
+      onMouseLeave={cancelHover}
       onKeyDown={handleRowKeyDown}
-      title={item.kind === "image" ? preview : item.content_text}
+      title={
+        item.kind === "image"
+          ? imageHoverDelayMs > 0
+            ? `${preview} — hover ${Math.round(imageHoverDelayMs / 1000)}s to preview`
+            : preview
+          : item.content_text
+      }
       className={`group relative flex items-center gap-2.5 h-[52px] px-2.5 py-1.5 rounded-[10px] border select-none transition-colors duration-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)] ${
         showDragHandle ? "cursor-grab active:cursor-grabbing" : "cursor-pointer"
       } ${isActive ? "clip-row-active" : "clip-row"}`}
@@ -326,7 +360,7 @@ export const ClipRow: React.FC<ClipRowProps> = ({
         <img
           src={item.thumb_data_url}
           alt={preview}
-          className="w-[46px] h-[34px] rounded-[6px] object-cover border border-slate-900/10 shrink-0"
+          className="w-[46px] h-[34px] rounded-[6px] object-cover border border-[var(--cfw-border-strong)] shrink-0"
           draggable={false}
         />
       )}
@@ -351,8 +385,45 @@ export const ClipRow: React.FC<ClipRowProps> = ({
         </div>
       </div>
 
-      <div className="flex items-center gap-0.5 shrink-0" onClick={(e) => e.stopPropagation()}>
-        {customCategories.length > 0 && (
+      <div
+        className="flex items-center gap-0.5 shrink-0"
+        onClick={(e) => e.stopPropagation()}
+        onMouseEnter={cancelHover}
+      >
+        {showDragHandle && (onMoveUp || onMoveDown) && (
+          <div className="hidden group-hover:flex items-center gap-0.5 mr-0.5">
+            <button
+              type="button"
+              disabled={!canMoveUp}
+              aria-label="Move pinned clip up"
+              title="Move up"
+              onClick={(e) => {
+                e.stopPropagation();
+                onMoveUp?.();
+              }}
+              className="w-[22px] h-[22px] rounded flex items-center justify-center transition-colors hover:bg-[var(--cfw-surface-hover)] disabled:opacity-30"
+              style={{ color: "var(--cfw-text-secondary)" }}
+            >
+              <ArrowUp size={12.5} strokeWidth={2} />
+            </button>
+            <button
+              type="button"
+              disabled={!canMoveDown}
+              aria-label="Move pinned clip down"
+              title="Move down"
+              onClick={(e) => {
+                e.stopPropagation();
+                onMoveDown?.();
+              }}
+              className="w-[22px] h-[22px] rounded flex items-center justify-center transition-colors hover:bg-[var(--cfw-surface-hover)] disabled:opacity-30"
+              style={{ color: "var(--cfw-text-secondary)" }}
+            >
+              <ArrowDown size={12.5} strokeWidth={2} />
+            </button>
+          </div>
+        )}
+
+        {assignableCategories.length > 0 && (
           <div ref={catMenuRef} className="relative">
             <button
               type="button"
@@ -362,7 +433,7 @@ export const ClipRow: React.FC<ClipRowProps> = ({
                 e.stopPropagation();
                 setCatMenuOpen((prev) => !prev);
               }}
-              className="w-[26px] h-[26px] rounded-md flex items-center justify-center cursor-pointer transition-colors hover:bg-slate-900/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)]"
+              className="w-[26px] h-[26px] rounded-md flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--cfw-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)]"
               style={{ color: assignedCustom ? "var(--cfw-accent)" : "var(--cfw-text-secondary)" }}
             >
               <Tag size={13.5} strokeWidth={1.85} />
@@ -374,7 +445,7 @@ export const ClipRow: React.FC<ClipRowProps> = ({
                 aria-label="Assign category"
                 className="flyout-acrylic absolute right-0 top-[30px] z-50 min-w-[144px] rounded-[9px] p-1"
               >
-                {customCategories.map((cat) => {
+                {assignableCategories.map((cat) => {
                   const selected = item.category === cat.slug;
                   return (
                     <button
@@ -386,7 +457,7 @@ export const ClipRow: React.FC<ClipRowProps> = ({
                         setCatMenuOpen(false);
                         onSetCategory(selected ? defaultSlug : cat.slug);
                       }}
-                      className="flex w-full items-center justify-between gap-2 rounded-[6px] px-2 py-1 text-left text-[12px] font-medium text-[var(--cfw-text-primary)] hover:bg-[rgba(15,23,42,0.06)]"
+                      className="flex w-full items-center justify-between gap-2 rounded-[6px] px-2 py-1 text-left text-[12px] font-medium text-[var(--cfw-text-primary)] hover:bg-[var(--cfw-surface-hover)]"
                     >
                       <span className="truncate">{cat.name}</span>
                       {selected && (
@@ -406,7 +477,7 @@ export const ClipRow: React.FC<ClipRowProps> = ({
                         setCatMenuOpen(false);
                         onSetCategory(defaultSlug);
                       }}
-                      className="flex w-full items-center rounded-[6px] px-2 py-1 text-left text-[11.5px] font-medium text-[var(--cfw-text-muted)] hover:bg-[rgba(15,23,42,0.06)] hover:text-[var(--cfw-text-primary)]"
+                      className="flex w-full items-center rounded-[6px] px-2 py-1 text-left text-[11.5px] font-medium text-[var(--cfw-text-muted)] hover:bg-[var(--cfw-surface-hover)] hover:text-[var(--cfw-text-primary)]"
                     >
                       Reset to default
                     </button>
@@ -425,7 +496,7 @@ export const ClipRow: React.FC<ClipRowProps> = ({
             e.stopPropagation();
             onCopy();
           }}
-          className="w-[26px] h-[26px] rounded-md flex items-center justify-center cursor-pointer transition-colors hover:bg-slate-900/[0.08] hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)]"
+          className="w-[26px] h-[26px] rounded-md flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--cfw-surface-hover)] hover:text-[var(--cfw-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)]"
           style={{ color: "var(--cfw-text-secondary)" }}
         >
           <Copy size={14} strokeWidth={1.85} />
@@ -439,7 +510,7 @@ export const ClipRow: React.FC<ClipRowProps> = ({
             e.stopPropagation();
             onTogglePin();
           }}
-          className="w-[26px] h-[26px] rounded-md flex items-center justify-center cursor-pointer transition-colors hover:bg-slate-900/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)]"
+          className="w-[26px] h-[26px] rounded-md flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--cfw-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)]"
           style={{ color: item.is_pinned ? "var(--cfw-accent)" : "var(--cfw-text-secondary)" }}
         >
           <Pin
@@ -457,7 +528,7 @@ export const ClipRow: React.FC<ClipRowProps> = ({
             e.stopPropagation();
             onDelete();
           }}
-          className="w-[26px] h-[26px] rounded-md flex items-center justify-center cursor-pointer transition-colors hover:bg-red-500/10 hover:text-[#DC2626] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)]"
+          className="w-[26px] h-[26px] rounded-md flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--cfw-danger-soft)] hover:text-[var(--cfw-danger)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cfw-accent)]"
           style={{ color: "var(--cfw-text-secondary)" }}
         >
           <Trash2 size={14} strokeWidth={1.85} />

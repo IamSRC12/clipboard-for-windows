@@ -1,0 +1,127 @@
+name: Build & Auto-Release on GitHub
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install frontend dependencies & build UI
+        shell: pwsh
+        run: |
+          npm ci
+          npm run build
+
+      - name: Run Rust tests
+        shell: pwsh
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build release binary
+        shell: pwsh
+        run: cargo build --release --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+
+      - name: Compute unique release tag & version
+        id: meta
+        shell: pwsh
+        run: |
+          $pkg = Get-Content package.json -Raw | ConvertFrom-Json
+          $ver = $pkg.version
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $tag = $env:GITHUB_REF_NAME
+          } else {
+            $baseTag = "v$ver"
+            $exists = git tag -l $baseTag
+            if ($exists) {
+              $tag = "v$ver-build.$($env:GITHUB_RUN_NUMBER)"
+            } else {
+              $tag = $baseTag
+            }
+          }
+          echo "version=$ver" >> $env:GITHUB_OUTPUT
+          echo "tag=$tag" >> $env:GITHUB_OUTPUT
+          Write-Host "Publishing release tag: $tag (version $ver)"
+
+      - name: Build Inno Setup installer & portable ZIP
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $tag = "${{ steps.meta.outputs.tag }}"
+          New-Item -ItemType Directory -Force -Path "release_artifacts" | Out-Null
+
+          $exe = "src-tauri\target\release\clipboard-for-windows.exe"
+          Copy-Item $exe "release_artifacts\clipboard-for-windows.exe"
+
+          # Portable bundle
+          $portableDir = "release_artifacts\portable_stage"
+          New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
+          Copy-Item $exe "$portableDir\clipboard-for-windows.exe"
+          Copy-Item "RESTORE_MS_CLIPBOARD.BAT" "$portableDir\"
+          Copy-Item "README.md" "$portableDir\"
+          Copy-Item "LICENSE" "$portableDir\"
+          $portableZip = "release_artifacts\Clipboard-for-Windows-$tag-win-x64-portable.zip"
+          Compress-Archive -Path "$portableDir\*" -DestinationPath $portableZip -Force
+          Remove-Item $portableDir -Recurse -Force
+
+          # Inno Setup installer (preinstalled on windows-latest)
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            $candidate = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (Test-Path $candidate) { $iscc = $candidate }
+          }
+          if ($iscc) {
+            & $iscc "installer\clipboard-for-windows.iss"
+            $setupExe = Get-ChildItem "installer\Output\*.exe" | Select-Object -First 1
+            if ($setupExe) {
+              Copy-Item $setupExe.FullName "release_artifacts\ClipboardForWindows-Setup-$tag.exe"
+            }
+          }
+
+          # SHA-256 checksums
+          $checksumLines = Get-ChildItem "release_artifacts\*" -File | Sort-Object Name | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $($_.Name)"
+          }
+          Set-Content -Path "release_artifacts\SHA256SUMS.txt" -Value $checksumLines -Encoding UTF8
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Clipboard for Windows ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          make_latest: true
+          files: |
+            release_artifacts/clipboard-for-windows.exe
+            release_artifacts/Clipboard-for-Windows-*-portable.zip
+            release_artifacts/ClipboardForWindows-Setup-*.exe
+            release_artifacts/SHA256SUMS.txt

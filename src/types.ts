@@ -79,6 +79,7 @@ export interface CategoryRule {
   match_kind: RuleMatchKind;
   min_chars: number | null;
   max_chars: number | null;
+  strict_bounds: boolean;
   contains: string | null;
   enabled: boolean;
 }
@@ -86,6 +87,7 @@ export interface CategoryRule {
 export interface AppSettings {
   theme: AppTheme;
   dark_mode: boolean;
+  glass_blur: boolean;
   accent_color: string;
   translucency: number;
   winv_enabled: boolean;
