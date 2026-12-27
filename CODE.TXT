@@ -1,6 +1,6 @@
 ================================================================================
 CLIPBOARD FOR WINDOWS - COMPLETE SOURCE EXPORT (CODE.TXT)
-Generated (UTC): 2026-12-27T22:01:07Z
+Generated (UTC): 2026-12-27T22:11:41Z
 Files Exported:  43
 ================================================================================
 
@@ -79,7 +79,7 @@ FILE: package.json (30 lines)
 {
   "name": "clipboard-for-windows",
   "private": true,
-  "version": "0.5.0",
+  "version": "0.5.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -953,7 +953,7 @@ export default function App() {
               (orderMap.get(a.id) ?? 999_999) - (orderMap.get(b.id) ?? 999_999),
           );
         const unpinnedPart = prev.filter((c) => !c.is_pinned);
-        return [...pinnedPart, ...unpinnedPart];
+        return [...unpinnedPart, ...pinnedPart];
       });
       if (!isTauriRuntime()) return;
       void reorderPinned(orderedIds).catch((error) => {
@@ -1183,21 +1183,6 @@ export default function App() {
             />
           </div>
 
-          {pinned.length > 0 && (
-            <div className="shrink-0 border-b border-[var(--cfw-border)] px-3.5 py-2">
-              <PinnedStrip
-                items={pinned}
-                imageHoverDelayMs={settings.image_hover_delay_ms}
-                onImageHoverPreview={handleImageHoverPreview}
-                onImageHoverCancel={handleImageHoverCancel}
-                onPaste={handlePaste}
-                onUnpin={handleTogglePin}
-                onEditLabel={handleEditPinLabel}
-                onReorder={handleReorderPinned}
-              />
-            </div>
-          )}
-
           <main className="slim-scroll flex-1 min-h-0 overflow-y-auto px-3.5 py-2">
             <ClipList
               items={clips}
@@ -1218,6 +1203,21 @@ export default function App() {
               emptyMessage={emptyMessage}
             />
           </main>
+
+          {pinned.length > 0 && (
+            <div className="shrink-0 border-t border-[var(--cfw-border)] px-3.5 py-2">
+              <PinnedStrip
+                items={pinned}
+                imageHoverDelayMs={settings.image_hover_delay_ms}
+                onImageHoverPreview={handleImageHoverPreview}
+                onImageHoverCancel={handleImageHoverCancel}
+                onPaste={handlePaste}
+                onUnpin={handleTogglePin}
+                onEditLabel={handleEditPinLabel}
+                onReorder={handleReorderPinned}
+              />
+            </div>
+          )}
         </>
       )}
 
@@ -4492,7 +4492,7 @@ FILE: src-tauri/Cargo.toml (44 lines)
 --------------------------------------------------------------------------------
 [package]
 name = "clipboard-for-windows"
-version = "0.5.0"
+version = "0.5.1"
 description = "Clipboard manager for Windows"
 authors = []
 edition = "2021"
@@ -8532,7 +8532,7 @@ fn keyboard_input(vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
 }
 
 --------------------------------------------------------------------------------
-FILE: src-tauri/src/storage.rs (1417 lines)
+FILE: src-tauri/src/storage.rs (1415 lines)
 --------------------------------------------------------------------------------
 //! SQLite + FTS5 persistent storage layer.
 
@@ -8958,10 +8958,8 @@ impl Storage {
             .unwrap_or_default();
         let order_clause = if cat_norm == "pinned" {
             "ORDER BY c.pin_order ASC, c.updated_at DESC, c.id DESC"
-        } else if cat_norm.is_empty() || cat_norm == "all" {
-            "ORDER BY c.is_pinned DESC, CASE WHEN c.is_pinned = 1 THEN c.pin_order ELSE 0 END ASC, c.updated_at DESC, c.id DESC"
         } else {
-            "ORDER BY c.is_pinned DESC, CASE WHEN c.is_pinned = 1 THEN c.pin_order ELSE 0 END ASC, c.updated_at DESC, c.id DESC"
+            "ORDER BY c.is_pinned ASC, CASE WHEN c.is_pinned = 1 THEN c.pin_order ELSE 0 END ASC, c.updated_at DESC, c.id DESC"
         };
 
         let sql = format!(
@@ -10098,7 +10096,7 @@ FILE: src-tauri/tauri.conf.json (48 lines)
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Clipboard for Windows",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "identifier": "com.clipboard.windows",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -10276,5 +10274,5 @@ export default defineConfig(async () => ({
 }));
 
 ================================================================================
-TOTAL FILES: 43 | TOTAL LINES: 10142
+TOTAL FILES: 43 | TOTAL LINES: 10140
 ================================================================================

@@ -421,7 +421,7 @@ export default function App() {
               (orderMap.get(a.id) ?? 999_999) - (orderMap.get(b.id) ?? 999_999),
           );
         const unpinnedPart = prev.filter((c) => !c.is_pinned);
-        return [...pinnedPart, ...unpinnedPart];
+        return [...unpinnedPart, ...pinnedPart];
       });
       if (!isTauriRuntime()) return;
       void reorderPinned(orderedIds).catch((error) => {
@@ -651,21 +651,6 @@ export default function App() {
             />
           </div>
 
-          {pinned.length > 0 && (
-            <div className="shrink-0 border-b border-[var(--cfw-border)] px-3.5 py-2">
-              <PinnedStrip
-                items={pinned}
-                imageHoverDelayMs={settings.image_hover_delay_ms}
-                onImageHoverPreview={handleImageHoverPreview}
-                onImageHoverCancel={handleImageHoverCancel}
-                onPaste={handlePaste}
-                onUnpin={handleTogglePin}
-                onEditLabel={handleEditPinLabel}
-                onReorder={handleReorderPinned}
-              />
-            </div>
-          )}
-
           <main className="slim-scroll flex-1 min-h-0 overflow-y-auto px-3.5 py-2">
             <ClipList
               items={clips}
@@ -686,6 +671,21 @@ export default function App() {
               emptyMessage={emptyMessage}
             />
           </main>
+
+          {pinned.length > 0 && (
+            <div className="shrink-0 border-t border-[var(--cfw-border)] px-3.5 py-2">
+              <PinnedStrip
+                items={pinned}
+                imageHoverDelayMs={settings.image_hover_delay_ms}
+                onImageHoverPreview={handleImageHoverPreview}
+                onImageHoverCancel={handleImageHoverCancel}
+                onPaste={handlePaste}
+                onUnpin={handleTogglePin}
+                onEditLabel={handleEditPinLabel}
+                onReorder={handleReorderPinned}
+              />
+            </div>
+          )}
         </>
       )}
 

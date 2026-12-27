@@ -422,10 +422,8 @@ impl Storage {
             .unwrap_or_default();
         let order_clause = if cat_norm == "pinned" {
             "ORDER BY c.pin_order ASC, c.updated_at DESC, c.id DESC"
-        } else if cat_norm.is_empty() || cat_norm == "all" {
-            "ORDER BY c.is_pinned DESC, CASE WHEN c.is_pinned = 1 THEN c.pin_order ELSE 0 END ASC, c.updated_at DESC, c.id DESC"
         } else {
-            "ORDER BY c.is_pinned DESC, CASE WHEN c.is_pinned = 1 THEN c.pin_order ELSE 0 END ASC, c.updated_at DESC, c.id DESC"
+            "ORDER BY c.is_pinned ASC, CASE WHEN c.is_pinned = 1 THEN c.pin_order ELSE 0 END ASC, c.updated_at DESC, c.id DESC"
         };
 
         let sql = format!(
