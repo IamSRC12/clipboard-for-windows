@@ -1,25 +1,42 @@
 # Clipboard for Windows
 
-A lightweight, native clipboard manager for Windows 11/10 built with **Rust**, **Tauri v2**, **React**, **TypeScript**, and **Tailwind CSS**, featuring a translucent light frosted **Mica** UI and single-file local SQLite storage.
+A lightweight, native clipboard manager for Windows 11/10 built with **Rust**, **Tauri v2**, **React**, **TypeScript**, and **Tailwind CSS**, featuring **Translucent (Acrylic)**, **Light**, and **Dark** themes, custom accent colors, draggable pins, auto-filter rules, 5s image hover preview, and single-file local SQLite storage.
+
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center"><b>Main Window</b></td>
+    <td align="center"><b>Settings — Themes &amp; Categories</b></td>
+    <td align="center"><b>Settings — Behavior &amp; Data</b></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/main-window.jpg" alt="Clipboard for Windows main window" width="280" /></td>
+    <td align="center"><img src="docs/screenshots/settings-appearance-categories.png" alt="Settings - Theme, Accent Color, and Manage Categories" width="280" /></td>
+    <td align="center"><img src="docs/screenshots/settings-behavior-data.png" alt="Settings - Behavior and Data & System" width="280" /></td>
+  </tr>
+</table>
 
 ## Features
 
-- **Native Translucent Fluent UI** — Compact frameless floating window (`540 × 410 px`) using Windows 11 light Mica (with Acrylic fallback) and native DWM rounded corners. Opens near the cursor and hides on `Esc`, blur, or paste.
+- **Translucent, Light & Dark Themes** — Resizable frameless floating window (`540 × 410 px` default, bounds saved to `data/config.json`) with native Windows **Acrylic** transparency, customizable opacity, dark mode glass, and 7 Fluent accent presets + custom color picker. Closes via `X`, `Win+V`, `Esc`, or paste (no accidental blur auto-hide).
 - **Zero-Polling Clipboard Capture** — Hidden `HWND_MESSAGE` Win32 listener (`WM_CLIPBOARDUPDATE`) capturing text, links, code snippets, and images (`PNG`, `CF_DIBV5`, `CF_DIB`) with SHA-256 deduplication and source app detection.
 - **Instant Paste & Copy** — Clicking any clip or pressing `Enter` writes it back to the clipboard, restores focus to your previous foreground window, and sends `Ctrl+V` via `SendInput`.
-- **Unlimited Pinned Clips** — Horizontal wheel-scrollable pinned card strip with inline label editing. Pinned items are never pruned by history limits or `Delete Unpinned`.
-- **Fast Full-Text Search & Categories** — SQLite WAL + **FTS5** instant search across text, labels, URLs, and source apps. Built-in (`All`, `Pinned`, `Text`, `Links`, `Code`, `Images`) and custom categories via the `+` button.
+- **Unlimited Draggable Pinned Clips** — Horizontal wheel-scrollable pinned strip anchored at the bottom (and all pinned clips grouped at the bottom of clip lists), with inline label editing and smooth drag-and-drop reordering persisted in SQLite.
+- **Fast Full-Text Search, Deletable Categories & Auto-Filter Rules** — SQLite WAL + **FTS5** search across text, labels, URLs, and source apps. Manage both prebuilt and custom categories (with **Restore Defaults**) plus automated `>` / `<` length and substring filter rules inside Settings.
+- **Image Hover Preview** — Hover over any image clip for **5s** (configurable `1s–8s` in Settings) to preview it full-size with dimensions, file size, Copy, and Paste.
 - **Safe Clear Controls** — Title bar menu with `Delete Unpinned` and 2-step confirmed `Delete All`.
-- **Global `Win + V` Override** — Dedicated low-level keyboard hook (`WH_KEYBOARD_LL`) with `0xFF` Start Menu suppression and non-blocking event dispatch. Pause/resume anytime from the system tray.
-- **One-Time Windows Clipboard History Migration** — Before disabling Microsoft Clipboard History registry keys, backs up existing Win+V items via WinRT STA to `data/ms_clipboard_backup.json` and imports them into `data/clipboard.db`.
+- **Global `Win + V` Override** — Dedicated low-level keyboard hook (`WH_KEYBOARD_LL`) with `0xFF` Start Menu suppression and non-blocking event dispatch. Pause/resume anytime from Settings or the system tray.
+- **One-Time Windows Clipboard History Migration** — Backs up existing Win+V items via WinRT STA to `data/ms_clipboard_backup.json` and imports them into `data/clipboard.db`.
 - **100% Local Single-App Storage** — Everything lives locally in `./data/clipboard.db` (SQLite WAL + FTS5 + PNG/thumbnail blobs). No cloud sync, no telemetry, no accounts.
 
 ## Download
 
-Grab the latest prebuilt release from the [Releases](https://github.com/IamSRC12/clipboard-for-windows/releases) page:
+Grab the latest prebuilt release from the [Latest Release](https://github.com/IamSRC12/clipboard-for-windows/releases/latest) page:
 
+- `ClipboardForWindows-Setup-v*.exe` — Proper Windows **Inno Setup** installer (recommended)
 - `clipboard-for-windows.exe` — Standalone Windows x64 executable (embedded frontend)
-- `Clipboard-for-Windows-v0.1.0-win-x64-portable.zip` — Portable bundle with executable, `RESTORE_MS_CLIPBOARD.BAT`, `README.md`, and `LICENSE`
+- `Clipboard-for-Windows-v*-win-x64-portable.zip` — Portable bundle with executable, `RESTORE_MS_CLIPBOARD.BAT`, `README.md`, and `LICENSE`
 - `SHA256SUMS.txt` — SHA-256 verification checksums
 
 > **Note:** All clipboard data is created locally in a `data/` folder next to the executable on first run. No personal clipboard data is included in this repository or release.
