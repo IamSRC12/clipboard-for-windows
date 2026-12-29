@@ -829,3 +829,78 @@ pub fn open_data_folder(state: State<'_, AppState>) -> Result<(), String> {
         .map_err(|e| format!("Failed to open data folder: {e}"))?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rule(
+        id: &str,
+        category_slug: &str,
+        match_kind: &str,
+        min_chars: Option<usize>,
+        max_chars: Option<usize>,
+        strict_bounds: bool,
+        contains: Option<&str>,
+        enabled: bool,
+    ) -> CategoryRule {
+        CategoryRule {
+            id: id.to_string(),
+            category_slug: category_slug.to_string(),
+            match_kind: match_kind.to_string(),
+            min_chars,
+            max_chars,
+            strict_bounds,
+            contains: contains.map(str::to_string),
+            enabled,
+        }
+    }
+
+    #[test]
+    fn match_category_rule_handles_strict_and_inclusive_bounds() {
+        let strict_rules = vec![rule("r1", "notes", "text", Some(5), Some(10), true, None, true)];
+        assert_eq!(match_category_rule(ClipKind::Text, "12345", &strict_rules), None);
+        assert_eq!(
+            match_category_rule(ClipKind::Text, "123456", &strict_rules).as_deref(),
+            Some("notes")
+        );
+        assert_eq!(
+            match_category_rule(ClipKind::Text, "123456789", &strict_rules).as_deref(),
+            Some("notes")
+        );
+        assert_eq!(match_category_rule(ClipKind::Text, "1234567890", &strict_rules), None);
+
+        let inclusive_rules = vec![rule("r2", "notes", "text", Some(5), Some(10), false, None, true)];
+        assert_eq!(
+            match_category_rule(ClipKind::Text, "12345", &inclusive_rules).as_deref(),
+            Some("notes")
+        );
+        assert_eq!(
+            match_category_rule(ClipKind::Text, "1234567890", &inclusive_rules).as_deref(),
+            Some("notes")
+        );
+        assert_eq!(match_category_rule(ClipKind::Text, "1234", &inclusive_rules), None);
+    }
+
+    #[test]
+    fn match_category_rule_filters_kind_substring_enabled_and_priority() {
+        let rules = vec![
+            rule("disabled", "ignored", "any", None, None, false, None, false),
+            rule("empty", "   ", "any", None, None, false, None, true),
+            rule("sql", "queries", "code", None, None, false, Some("SELECT"), true),
+            rule("any-https", "urls", "any", None, None, false, Some("https://"), true),
+        ];
+
+        assert_eq!(
+            match_category_rule(ClipKind::Code, "select * from clips", &rules).as_deref(),
+            Some("queries")
+        );
+        // Same text marked as Text does not satisfy the `code` kind filter.
+        assert_eq!(match_category_rule(ClipKind::Text, "select * from clips", &rules), None);
+        assert_eq!(
+            match_category_rule(ClipKind::Link, "HTTPS://example.com", &rules).as_deref(),
+            Some("urls")
+        );
+        assert_eq!(match_category_rule(ClipKind::Text, "plain note", &rules), None);
+    }
+}

@@ -1411,4 +1411,72 @@ mod tests {
         assert!(loaded.registry_disabled);
         assert_eq!(loaded.note, "Migrated successfully");
     }
+
+    #[test]
+    fn pin_reorder_persists_across_reopen_and_orders_pinned_at_bottom() {
+        let tmp = TempDb::new("pin_persist");
+        let (c1, c2, c3, u1) = {
+            let storage = Storage::open(&tmp.db_path).expect("open storage");
+            let c1 = storage.insert_or_bump(text_clip("first pin", "h-p1")).expect("c1");
+            let c2 = storage.insert_or_bump(text_clip("second pin", "h-p2")).expect("c2");
+            let c3 = storage.insert_or_bump(text_clip("third pin", "h-p3")).expect("c3");
+            let u1 = storage.insert_or_bump(text_clip("regular clip", "h-u1")).expect("u1");
+
+            storage.toggle_pin(c1.id, Some("A".to_string())).expect("pin c1");
+            storage.toggle_pin(c2.id, Some("B".to_string())).expect("pin c2");
+            storage.toggle_pin(c3.id, Some("C".to_string())).expect("pin c3");
+
+            // Reorder to [c3, c1, c2]; unpinned u1 ID is ignored by reorder_pinned.
+            storage.reorder_pinned(&[c3.id, u1.id, c1.id, c2.id]).expect("reorder");
+            (c1.id, c2.id, c3.id, u1.id)
+        };
+
+        let reopened = Storage::open(&tmp.db_path).expect("reopen storage");
+        let pinned_ids: Vec<i64> = reopened
+            .list_pinned()
+            .expect("list pinned")
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(pinned_ids, vec![c3, c1, c2]);
+
+        let all_ids: Vec<i64> = reopened
+            .list_clips(&ClipQuery::default())
+            .expect("list all")
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(all_ids, vec![u1, c3, c1, c2]);
+    }
+
+    #[test]
+    fn fts_updates_on_pin_label_edit_and_removes_deleted_clips() {
+        let tmp = TempDb::new("fts_lifecycle");
+        let storage = Storage::open(&tmp.db_path).expect("open storage");
+
+        let clip = storage
+            .insert_or_bump(text_clip("deployment script", "h-dep"))
+            .expect("insert");
+        storage
+            .update_pin_label(clip.id, Some("ProdRelease".to_string()))
+            .expect("label");
+
+        let hits = storage
+            .list_clips(&ClipQuery {
+                search: Some("ProdRelease".to_string()),
+                ..ClipQuery::default()
+            })
+            .expect("search label");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, clip.id);
+
+        storage.delete_clip(clip.id).expect("delete");
+        let after_delete = storage
+            .list_clips(&ClipQuery {
+                search: Some("ProdRelease".to_string()),
+                ..ClipQuery::default()
+            })
+            .expect("search after delete");
+        assert!(after_delete.is_empty());
+    }
 }
