@@ -201,10 +201,11 @@ pub fn classify_text(text: &str) -> ClipKind {
     }
 
     // Brace blocks with typical code delimiters.
-    if trimmed.contains('{') && trimmed.contains('}') {
-        if trimmed.contains('\n') || trimmed.contains(';') || trimmed.contains(':') {
-            return ClipKind::Code;
-        }
+    if trimmed.contains('{')
+        && trimmed.contains('}')
+        && (trimmed.contains('\n') || trimmed.contains(';') || trimmed.contains(':'))
+    {
+        return ClipKind::Code;
     }
 
     // Multi-line heuristic: at least two lines ending with code punctuation or starting with comments/indents.
@@ -651,7 +652,7 @@ fn read_current_clipboard(
     // 3. Fall back to CF_UNICODETEXT.
     if let Some(raw_utf16) = read_format_bytes(CF_UNICODETEXT, 8 * 1024 * 1024) {
         let mut units = Vec::with_capacity(raw_utf16.len() / 2);
-        for chunk in raw_utf16.chunks_exact(2) {
+        for chunk in raw_utf16.as_chunks::<2>().0 {
             let code_unit = u16::from_le_bytes([chunk[0], chunk[1]]);
             if code_unit == 0 {
                 break;

@@ -498,6 +498,7 @@ impl Storage {
         get_clip_conn(&conn, id)
     }
 
+    #[allow(clippy::type_complexity)]
     pub fn get_clip_image_bytes(
         &self,
         id: i64,
@@ -1146,7 +1147,10 @@ mod tests {
 
         let cats = storage.list_categories().expect("list categories");
         let slugs: Vec<&str> = cats.iter().map(|c| c.slug.as_str()).collect();
-        assert_eq!(slugs, vec!["all", "pinned", "text", "links", "code", "images"]);
+        assert_eq!(
+            slugs,
+            vec!["all", "pinned", "text", "links", "code", "images"]
+        );
         assert!(cats.iter().all(|c| c.is_builtin && c.clip_count == 0));
     }
 
@@ -1267,12 +1271,28 @@ mod tests {
         assert!(storage.create_category("   ").is_err());
         assert!(storage.delete_category("all").is_err());
         // Built-in categories other than 'all' CAN now be deleted and stay deleted across reopens
-        storage.delete_category("pinned").expect("delete builtin pinned");
-        assert!(!storage.list_categories().expect("cats").iter().any(|c| c.slug == "pinned"));
+        storage
+            .delete_category("pinned")
+            .expect("delete builtin pinned");
+        assert!(!storage
+            .list_categories()
+            .expect("cats")
+            .iter()
+            .any(|c| c.slug == "pinned"));
         let reopened = Storage::open(&tmp.db_path).expect("reopen");
-        assert!(!reopened.list_categories().expect("cats").iter().any(|c| c.slug == "pinned"));
-        reopened.restore_default_categories().expect("restore defaults");
-        assert!(reopened.list_categories().expect("cats").iter().any(|c| c.slug == "pinned"));
+        assert!(!reopened
+            .list_categories()
+            .expect("cats")
+            .iter()
+            .any(|c| c.slug == "pinned"));
+        reopened
+            .restore_default_categories()
+            .expect("restore defaults");
+        assert!(reopened
+            .list_categories()
+            .expect("cats")
+            .iter()
+            .any(|c| c.slug == "pinned"));
 
         let mut clip_in = text_clip("SELECT * FROM users;", "h-sql");
         clip_in.kind = ClipKind::Code;
@@ -1325,7 +1345,9 @@ mod tests {
         // Re-inserting duplicates skips them cleanly.
         let dup_batch = vec![text_clip("temp 0", "h-temp-0")];
         assert_eq!(
-            storage.insert_many_migration(dup_batch).expect("migrate dup"),
+            storage
+                .insert_many_migration(dup_batch)
+                .expect("migrate dup"),
             0
         );
 
@@ -1393,9 +1415,7 @@ mod tests {
             registry_disabled: true,
             note: "Migrated successfully".to_string(),
         };
-        storage
-            .save_migration_report(&report)
-            .expect("save report");
+        storage.save_migration_report(&report).expect("save report");
 
         let loaded = storage
             .load_migration_report()
@@ -1417,17 +1437,33 @@ mod tests {
         let tmp = TempDb::new("pin_persist");
         let (c1, c2, c3, u1) = {
             let storage = Storage::open(&tmp.db_path).expect("open storage");
-            let c1 = storage.insert_or_bump(text_clip("first pin", "h-p1")).expect("c1");
-            let c2 = storage.insert_or_bump(text_clip("second pin", "h-p2")).expect("c2");
-            let c3 = storage.insert_or_bump(text_clip("third pin", "h-p3")).expect("c3");
-            let u1 = storage.insert_or_bump(text_clip("regular clip", "h-u1")).expect("u1");
+            let c1 = storage
+                .insert_or_bump(text_clip("first pin", "h-p1"))
+                .expect("c1");
+            let c2 = storage
+                .insert_or_bump(text_clip("second pin", "h-p2"))
+                .expect("c2");
+            let c3 = storage
+                .insert_or_bump(text_clip("third pin", "h-p3"))
+                .expect("c3");
+            let u1 = storage
+                .insert_or_bump(text_clip("regular clip", "h-u1"))
+                .expect("u1");
 
-            storage.toggle_pin(c1.id, Some("A".to_string())).expect("pin c1");
-            storage.toggle_pin(c2.id, Some("B".to_string())).expect("pin c2");
-            storage.toggle_pin(c3.id, Some("C".to_string())).expect("pin c3");
+            storage
+                .toggle_pin(c1.id, Some("A".to_string()))
+                .expect("pin c1");
+            storage
+                .toggle_pin(c2.id, Some("B".to_string()))
+                .expect("pin c2");
+            storage
+                .toggle_pin(c3.id, Some("C".to_string()))
+                .expect("pin c3");
 
             // Reorder to [c3, c1, c2]; unpinned u1 ID is ignored by reorder_pinned.
-            storage.reorder_pinned(&[c3.id, u1.id, c1.id, c2.id]).expect("reorder");
+            storage
+                .reorder_pinned(&[c3.id, u1.id, c1.id, c2.id])
+                .expect("reorder");
             (c1.id, c2.id, c3.id, u1.id)
         };
 

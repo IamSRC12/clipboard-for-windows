@@ -54,7 +54,8 @@ pub fn run() {
     };
 
     let config = AppConfig::load_or_default();
-    let storage = Storage::open(&config.db_path()).expect("failed to open clipboard SQLite database");
+    let storage =
+        Storage::open(&config.db_path()).expect("failed to open clipboard SQLite database");
 
     // One-time MS Clipboard History backup, import, and registry disable BEFORE starting monitor.
     let backup_path = config.ms_backup_path();
@@ -111,10 +112,8 @@ pub fn run() {
                         commands::record_user_resize(window.app_handle(), logical_w, logical_h);
                     }
                 }
-                WindowEvent::Moved(pos) => {
-                    if window.is_visible().unwrap_or(false) {
-                        commands::record_user_move(window.app_handle(), pos.x, pos.y);
-                    }
+                WindowEvent::Moved(pos) if window.is_visible().unwrap_or(false) => {
+                    commands::record_user_move(window.app_handle(), pos.x, pos.y);
                 }
                 _ => {}
             }

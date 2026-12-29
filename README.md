@@ -1,8 +1,12 @@
 # Clipboard for Windows
 
+[![CI](https://github.com/IamSRC12/clipboard-for-windows/actions/workflows/ci.yml/badge.svg)](https://github.com/IamSRC12/clipboard-for-windows/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/IamSRC12/clipboard-for-windows?style=flat-square)](https://github.com/IamSRC12/clipboard-for-windows/releases/latest)
+[![License](https://img.shields.io/github/license/IamSRC12/clipboard-for-windows?style=flat-square)](LICENSE)
+
 A lightweight, native clipboard manager for Windows 11/10 built with **Rust**, **Tauri v2**, **React**, **TypeScript**, and **Tailwind CSS**, featuring **Translucent (Acrylic)**, **Light**, and **Dark** themes, custom accent colors, draggable pins, auto-filter rules, 5s image hover preview, and single-file local SQLite storage.
 
-- **[Download Latest Release (`v0.5.2`)](https://github.com/IamSRC12/clipboard-for-windows/releases/latest)** · [MIT License](LICENSE)
+- **[Download Latest Release (`v0.5.2`)](https://github.com/IamSRC12/clipboard-for-windows/releases/latest)** · [Changelog](CHANGELOG.md) · [MIT License](LICENSE)
 
 ## Screenshots
 
@@ -18,6 +22,15 @@ A lightweight, native clipboard manager for Windows 11/10 built with **Rust**, *
     <td align="center"><img src="docs/screenshots/settings-behavior-data.png" alt="Settings - Behavior and Data & System" width="280" /></td>
   </tr>
 </table>
+
+## Architecture
+
+```mermaid
+flowchart LR
+  OS["Windows OS\nWin+V Hook & WM_CLIPBOARDUPDATE"] --> CORE["Rust / Tauri v2 Backend\nclipboard_monitor · hotkey_winv · paste_engine"]
+  CORE --> DB["SQLite WAL + FTS5\n./data/clipboard.db"]
+  CORE <--> UI["React + TypeScript + Tailwind\nFrameless Acrylic / Dark / Light UI"]
+```
 
 ## Features
 

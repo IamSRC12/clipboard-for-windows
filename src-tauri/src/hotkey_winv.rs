@@ -27,8 +27,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW,
     SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT,
-    LLKHF_INJECTED, MSG, PM_NOREMOVE, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT,
-    WM_SYSKEYDOWN, WM_SYSKEYUP,
+    LLKHF_INJECTED, MSG, PM_NOREMOVE, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN,
+    WM_SYSKEYUP,
 };
 
 /// Sentinel `dwExtraInfo` tag ("WINV") placed on our dummy key events so the
@@ -234,14 +234,16 @@ fn run_hook_thread(thread_id: Arc<AtomicU32>, ready_tx: SyncSender<Result<u32, S
             }
         };
 
-        let hook = match SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), hinstance, 0)
-        {
-            Ok(h) => h,
-            Err(err) => {
-                let _ = ready_tx.send(Err(format!("SetWindowsHookExW(WH_KEYBOARD_LL) failed: {err}")));
-                return;
-            }
-        };
+        let hook =
+            match SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), hinstance, 0) {
+                Ok(h) => h,
+                Err(err) => {
+                    let _ = ready_tx.send(Err(format!(
+                        "SetWindowsHookExW(WH_KEYBOARD_LL) failed: {err}"
+                    )));
+                    return;
+                }
+            };
 
         HOOK_HANDLE.store(hook.0 as isize, Ordering::SeqCst);
         HOOK_ACTIVE.store(true, Ordering::SeqCst);
@@ -333,8 +335,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
             let ctrl_down =
                 is_vk_down(VK_CONTROL) || is_vk_down(VK_LCONTROL) || is_vk_down(VK_RCONTROL);
             let alt_down = is_vk_down(VK_MENU) || is_vk_down(VK_LMENU) || is_vk_down(VK_RMENU);
-            let shift_down =
-                is_vk_down(VK_SHIFT) || is_vk_down(VK_LSHIFT) || is_vk_down(VK_RSHIFT);
+            let shift_down = is_vk_down(VK_SHIFT) || is_vk_down(VK_LSHIFT) || is_vk_down(VK_RSHIFT);
 
             if !ctrl_down && !alt_down && !shift_down {
                 let last_down = LAST_WINV_DOWN_MS.load(Ordering::SeqCst);

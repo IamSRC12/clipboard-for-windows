@@ -33,7 +33,7 @@ use windows::Win32::System::Registry::{
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
 };
-use windows_core::{w, PCWSTR, RuntimeType};
+use windows_core::{w, RuntimeType, PCWSTR};
 
 #[link(name = "ole32")]
 extern "system" {
@@ -228,10 +228,14 @@ where
         };
     }
 
-    let outcome = catch_unwind(read_ms_clipboard_history_internal).unwrap_or_else(|_| ReadOutcome {
-        items: Vec::new(),
-        note: Some("WinRT clipboard history reader panicked; continuing with empty backup.".to_string()),
-    });
+    let outcome =
+        catch_unwind(read_ms_clipboard_history_internal).unwrap_or_else(|_| ReadOutcome {
+            items: Vec::new(),
+            note: Some(
+                "WinRT clipboard history reader panicked; continuing with empty backup."
+                    .to_string(),
+            ),
+        });
 
     let mut notes = Vec::new();
     if let Some(read_note) = outcome.note {
@@ -322,7 +326,9 @@ where
         if !report.note.is_empty() {
             report.note.push(' ');
         }
-        report.note.push_str(&format!("Failed to save migration report: {err}"));
+        report
+            .note
+            .push_str(&format!("Failed to save migration report: {err}"));
     }
 }
 
@@ -335,14 +341,13 @@ fn read_ms_clipboard_history_internal() -> ReadOutcome {
         .name("ms-clipboard-migration".to_string())
         .spawn(move || {
             let _sta = StaGuard::enter();
-            let outcome = catch_unwind(read_ms_clipboard_history_winrt).unwrap_or_else(|_| {
-                ReadOutcome {
+            let outcome =
+                catch_unwind(read_ms_clipboard_history_winrt).unwrap_or_else(|_| ReadOutcome {
                     items: Vec::new(),
                     note: Some(
                         "WinRT clipboard history query panicked; skipping import.".to_string(),
                     ),
-                }
-            });
+                });
             let _ = tx.send(outcome);
         });
 
@@ -501,7 +506,9 @@ fn read_ms_clipboard_history_winrt() -> ReadOutcome {
     }
 
     let note = if skipped > 0 {
-        Some(format!("Skipped {skipped} empty or unsupported Win+V item(s)."))
+        Some(format!(
+            "Skipped {skipped} empty or unsupported Win+V item(s)."
+        ))
     } else {
         None
     };
@@ -560,7 +567,12 @@ fn read_bitmap_from_package(
     let thumb_data_url = thumb_img
         .write_to(&mut Cursor::new(&mut thumb_bytes), ImageFormat::Png)
         .ok()
-        .map(|_| format!("data:image/png;base64,{}", BASE64_STANDARD.encode(&thumb_bytes)));
+        .map(|_| {
+            format!(
+                "data:image/png;base64,{}",
+                BASE64_STANDARD.encode(&thumb_bytes)
+            )
+        });
 
     Some(RawMsClipData::ImagePng {
         bytes: png_bytes,
@@ -654,8 +666,12 @@ fn build_backup_and_inputs(raw_items: &[RawMsClip]) -> (Vec<BackupClipEntry>, Ve
 fn write_backup_atomic(backup_path: &Path, backup: &BackupFile) -> Result<(), String> {
     if let Some(parent) = backup_path.parent() {
         if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create backup directory {}: {e}", parent.display()))?;
+            fs::create_dir_all(parent).map_err(|e| {
+                format!(
+                    "Failed to create backup directory {}: {e}",
+                    parent.display()
+                )
+            })?;
         }
     }
 
@@ -664,14 +680,21 @@ fn write_backup_atomic(backup_path: &Path, backup: &BackupFile) -> Result<(), St
         .map_err(|e| format!("Failed to serialize backup JSON: {e}"))?;
 
     {
-        let mut file = File::create(&tmp_path)
-            .map_err(|e| format!("Failed to create temp backup file {}: {e}", tmp_path.display()))?;
+        let mut file = File::create(&tmp_path).map_err(|e| {
+            format!(
+                "Failed to create temp backup file {}: {e}",
+                tmp_path.display()
+            )
+        })?;
         file.write_all(&payload)
             .and_then(|_| file.flush())
             .and_then(|_| file.sync_all())
             .map_err(|e| {
                 let _ = fs::remove_file(&tmp_path);
-                format!("Failed to write temp backup file {}: {e}", tmp_path.display())
+                format!(
+                    "Failed to write temp backup file {}: {e}",
+                    tmp_path.display()
+                )
             })?;
     }
 
@@ -713,7 +736,10 @@ fn set_hkcu_dword(subkey: PCWSTR, value_name: PCWSTR, value: u32) -> Result<(), 
             None,
         );
         if open_err != ERROR_SUCCESS {
-            return Err(format!("RegCreateKeyExW failed with WIN32_ERROR({})", open_err.0));
+            return Err(format!(
+                "RegCreateKeyExW failed with WIN32_ERROR({})",
+                open_err.0
+            ));
         }
 
         let bytes = value.to_le_bytes();
@@ -721,7 +747,10 @@ fn set_hkcu_dword(subkey: PCWSTR, value_name: PCWSTR, value: u32) -> Result<(), 
         let _ = RegCloseKey(hkey);
 
         if set_err != ERROR_SUCCESS {
-            return Err(format!("RegSetValueExW failed with WIN32_ERROR({})", set_err.0));
+            return Err(format!(
+                "RegSetValueExW failed with WIN32_ERROR({})",
+                set_err.0
+            ));
         }
     }
 
@@ -752,9 +781,27 @@ fn classify_text(text: &str) -> ClipKind {
     let mut score = 0u32;
     let is_multiline = trimmed.contains('\n');
     let strong_tokens = [
-        "fn ", "pub fn ", "const ", "let ", "var ", "import ", "export ", "function ",
-        "class ", "def ", "SELECT ", "INSERT ", "UPDATE ", "DELETE ", "CREATE TABLE",
-        "=>", "::", "</", "->", "#include", "package ",
+        "fn ",
+        "pub fn ",
+        "const ",
+        "let ",
+        "var ",
+        "import ",
+        "export ",
+        "function ",
+        "class ",
+        "def ",
+        "SELECT ",
+        "INSERT ",
+        "UPDATE ",
+        "DELETE ",
+        "CREATE TABLE",
+        "=>",
+        "::",
+        "</",
+        "->",
+        "#include",
+        "package ",
     ];
     for token in strong_tokens {
         if trimmed.contains(token) {

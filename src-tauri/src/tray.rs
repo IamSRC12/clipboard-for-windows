@@ -22,7 +22,13 @@ const LABEL_RESUME_WINV: &str = "Resume Win+V Override";
 
 /// Builds and registers the system tray icon, context menu, and click handlers.
 pub fn build_tray(app: &App) -> tauri::Result<()> {
-    let show_item = MenuItem::with_id(app, MENU_SHOW, "Open Clipboard for Windows", true, None::<&str>)?;
+    let show_item = MenuItem::with_id(
+        app,
+        MENU_SHOW,
+        "Open Clipboard for Windows",
+        true,
+        None::<&str>,
+    )?;
     let reset_bounds_item = MenuItem::with_id(
         app,
         MENU_RESET_BOUNDS,
@@ -35,8 +41,15 @@ pub fn build_tray(app: &App) -> tauri::Result<()> {
     } else {
         LABEL_RESUME_WINV
     };
-    let toggle_winv_item = MenuItem::with_id(app, MENU_TOGGLE_WINV, initial_winv_label, true, None::<&str>)?;
-    let open_data_item = MenuItem::with_id(app, MENU_OPEN_DATA, "Open Data Folder", true, None::<&str>)?;
+    let toggle_winv_item = MenuItem::with_id(
+        app,
+        MENU_TOGGLE_WINV,
+        initial_winv_label,
+        true,
+        None::<&str>,
+    )?;
+    let open_data_item =
+        MenuItem::with_id(app, MENU_OPEN_DATA, "Open Data Folder", true, None::<&str>)?;
     let restore_ms_item = MenuItem::with_id(
         app,
         MENU_RESTORE_MS,

@@ -197,8 +197,7 @@ impl AppConfig {
         let tmp = self.data_dir.join("config.json.tmp");
         let payload = serde_json::to_vec_pretty(self)
             .map_err(|e| format!("Failed to serialize config.json: {e}"))?;
-        fs::write(&tmp, payload)
-            .map_err(|e| format!("Failed to write {}: {e}", tmp.display()))?;
+        fs::write(&tmp, payload).map_err(|e| format!("Failed to write {}: {e}", tmp.display()))?;
         fs::rename(&tmp, &target).or_else(|_| {
             let _ = fs::remove_file(&target);
             fs::rename(&tmp, &target)

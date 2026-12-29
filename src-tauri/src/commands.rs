@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, Monitor, PhysicalPosition, State};
 use windows::Win32::Foundation::{ERROR_SUCCESS, HWND, POINT};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWINDOWATTRIBUTE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWMWINDOWATTRIBUTE,
 };
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
@@ -44,7 +44,7 @@ static POPUP_VISIBLE: AtomicBool = AtomicBool::new(false);
 pub fn is_popup_really_visible(app: &AppHandle) -> bool {
     if let Some(window) = app.get_webview_window("main") {
         if let Ok(hwnd) = window.hwnd() {
-            let win_vis = unsafe { IsWindowVisible(HWND(hwnd.0 as *mut core::ffi::c_void)) }.as_bool();
+            let win_vis = unsafe { IsWindowVisible(HWND(hwnd.0)) }.as_bool();
             if win_vis {
                 return true;
             }
@@ -124,10 +124,7 @@ pub fn apply_backdrop_for_settings(
     let effective_dark = theme == "dark" || (theme == "translucent" && dark_mode);
     let t = translucency.clamp(8, 96);
 
-    let hwnd_opt = window
-        .hwnd()
-        .ok()
-        .map(|h| HWND(h.0 as *mut core::ffi::c_void));
+    let hwnd_opt = window.hwnd().ok().map(|h| HWND(h.0));
 
     if theme == "translucent" {
         let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
@@ -227,8 +224,8 @@ fn set_startup_registry(enabled: bool) -> Result<(), String> {
         }
 
         let res = if enabled {
-            let exe = std::env::current_exe()
-                .map_err(|e| format!("Failed to locate executable: {e}"))?;
+            let exe =
+                std::env::current_exe().map_err(|e| format!("Failed to locate executable: {e}"))?;
             let cmd = format!("\"{}\"", exe.to_string_lossy());
             let utf16: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
             let bytes = core::slice::from_raw_parts(utf16.as_ptr() as *const u8, utf16.len() * 2);
@@ -359,7 +356,9 @@ pub fn position_and_show_near_cursor(app: &AppHandle) {
     if let Some(monitor) = active_monitor {
         let scale = monitor.scale_factor();
         let (win_w, win_h) = match window.outer_size() {
-            Ok(size) if size.width > 0 && size.height > 0 => (size.width as i32, size.height as i32),
+            Ok(size) if size.width > 0 && size.height > 0 => {
+                (size.width as i32, size.height as i32)
+            }
             _ => (
                 (saved_w as f64 * scale).round() as i32,
                 (saved_h as f64 * scale).round() as i32,
@@ -713,7 +712,8 @@ pub fn update_settings(
     };
     let glass_blur = theme == "translucent" && settings.glass_blur;
     let translucency = settings.translucency.clamp(8, 96);
-    let accent_color = if settings.accent_color.starts_with('#') && settings.accent_color.len() == 7 {
+    let accent_color = if settings.accent_color.starts_with('#') && settings.accent_color.len() == 7
+    {
         settings.accent_color.clone()
     } else {
         "#2563eb".to_string()
@@ -774,7 +774,10 @@ pub fn update_settings(
 }
 
 #[tauri::command]
-pub fn apply_category_rules_now(app: AppHandle, state: State<'_, AppState>) -> Result<usize, String> {
+pub fn apply_category_rules_now(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<usize, String> {
     let rules = state
         .config
         .lock()
@@ -798,14 +801,14 @@ pub fn apply_category_rules_now(app: AppHandle, state: State<'_, AppState>) -> R
     let mut updated_count = 0usize;
     for clip in clips {
         if let Some(target_slug) = match_category_rule(clip.kind, &clip.content_text, &rules) {
-            if valid_slugs.contains(&target_slug) && clip.category != target_slug {
-                if state
+            if valid_slugs.contains(&target_slug)
+                && clip.category != target_slug
+                && state
                     .storage
                     .set_clip_category(clip.id, &target_slug)
                     .is_ok()
-                {
-                    updated_count += 1;
-                }
+            {
+                updated_count += 1;
             }
         }
     }
@@ -834,6 +837,7 @@ pub fn open_data_folder(state: State<'_, AppState>) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    #[allow(clippy::too_many_arguments)]
     fn rule(
         id: &str,
         category_slug: &str,
@@ -858,8 +862,20 @@ mod tests {
 
     #[test]
     fn match_category_rule_handles_strict_and_inclusive_bounds() {
-        let strict_rules = vec![rule("r1", "notes", "text", Some(5), Some(10), true, None, true)];
-        assert_eq!(match_category_rule(ClipKind::Text, "12345", &strict_rules), None);
+        let strict_rules = vec![rule(
+            "r1",
+            "notes",
+            "text",
+            Some(5),
+            Some(10),
+            true,
+            None,
+            true,
+        )];
+        assert_eq!(
+            match_category_rule(ClipKind::Text, "12345", &strict_rules),
+            None
+        );
         assert_eq!(
             match_category_rule(ClipKind::Text, "123456", &strict_rules).as_deref(),
             Some("notes")
@@ -868,9 +884,21 @@ mod tests {
             match_category_rule(ClipKind::Text, "123456789", &strict_rules).as_deref(),
             Some("notes")
         );
-        assert_eq!(match_category_rule(ClipKind::Text, "1234567890", &strict_rules), None);
+        assert_eq!(
+            match_category_rule(ClipKind::Text, "1234567890", &strict_rules),
+            None
+        );
 
-        let inclusive_rules = vec![rule("r2", "notes", "text", Some(5), Some(10), false, None, true)];
+        let inclusive_rules = vec![rule(
+            "r2",
+            "notes",
+            "text",
+            Some(5),
+            Some(10),
+            false,
+            None,
+            true,
+        )];
         assert_eq!(
             match_category_rule(ClipKind::Text, "12345", &inclusive_rules).as_deref(),
             Some("notes")
@@ -879,7 +907,10 @@ mod tests {
             match_category_rule(ClipKind::Text, "1234567890", &inclusive_rules).as_deref(),
             Some("notes")
         );
-        assert_eq!(match_category_rule(ClipKind::Text, "1234", &inclusive_rules), None);
+        assert_eq!(
+            match_category_rule(ClipKind::Text, "1234", &inclusive_rules),
+            None
+        );
     }
 
     #[test]
@@ -887,8 +918,26 @@ mod tests {
         let rules = vec![
             rule("disabled", "ignored", "any", None, None, false, None, false),
             rule("empty", "   ", "any", None, None, false, None, true),
-            rule("sql", "queries", "code", None, None, false, Some("SELECT"), true),
-            rule("any-https", "urls", "any", None, None, false, Some("https://"), true),
+            rule(
+                "sql",
+                "queries",
+                "code",
+                None,
+                None,
+                false,
+                Some("SELECT"),
+                true,
+            ),
+            rule(
+                "any-https",
+                "urls",
+                "any",
+                None,
+                None,
+                false,
+                Some("https://"),
+                true,
+            ),
         ];
 
         assert_eq!(
@@ -896,11 +945,17 @@ mod tests {
             Some("queries")
         );
         // Same text marked as Text does not satisfy the `code` kind filter.
-        assert_eq!(match_category_rule(ClipKind::Text, "select * from clips", &rules), None);
+        assert_eq!(
+            match_category_rule(ClipKind::Text, "select * from clips", &rules),
+            None
+        );
         assert_eq!(
             match_category_rule(ClipKind::Link, "HTTPS://example.com", &rules).as_deref(),
             Some("urls")
         );
-        assert_eq!(match_category_rule(ClipKind::Text, "plain note", &rules), None);
+        assert_eq!(
+            match_category_rule(ClipKind::Text, "plain note", &rules),
+            None
+        );
     }
 }

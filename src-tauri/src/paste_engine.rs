@@ -150,7 +150,7 @@ pub fn write_image_png_to_clipboard(png_bytes: &[u8]) -> Result<(), String> {
     let row_len = width as usize * 4;
     for y in (0..height as usize).rev() {
         let row = &raw[y * row_len..(y + 1) * row_len];
-        for px in row.chunks_exact(4) {
+        for px in row.as_chunks::<4>().0 {
             dib.push(px[2]);
             dib.push(px[1]);
             dib.push(px[0]);
@@ -211,7 +211,10 @@ fn any_modifier_down() -> bool {
         VK_LMENU,
         VK_RMENU,
     ];
-    unsafe { MODS.iter().any(|vk| (GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000) != 0) }
+    unsafe {
+        MODS.iter()
+            .any(|vk| (GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000) != 0)
+    }
 }
 
 fn wait_for_modifiers_released(timeout_ms: u64) {
