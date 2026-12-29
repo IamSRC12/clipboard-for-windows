@@ -2,7 +2,7 @@
 
 A lightweight, native clipboard manager for Windows 11/10 built with **Rust**, **Tauri v2**, **React**, **TypeScript**, and **Tailwind CSS**, featuring **Translucent (Acrylic)**, **Light**, and **Dark** themes, custom accent colors, draggable pins, auto-filter rules, 5s image hover preview, and single-file local SQLite storage.
 
-- **[Download Latest Release (`v0.5.1`)](https://github.com/IamSRC12/clipboard-for-windows/releases/latest)** · [MIT License](LICENSE)
+- **[Download Latest Release (`v0.5.2`)](https://github.com/IamSRC12/clipboard-for-windows/releases/latest)** · [MIT License](LICENSE)
 
 ## Screenshots
 
