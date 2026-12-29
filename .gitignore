@@ -31,3 +31,8 @@ SHA256SUMS.txt
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Local scratch & source exports
+CODE.TXT
+code.txt
+AGENT.md

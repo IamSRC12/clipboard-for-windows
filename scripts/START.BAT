@@ -1,6 +1,6 @@
 @echo off
 setlocal
-cd /d "%~dp0"
+cd /d "%~dp0.."
 
 set "FORCE_DEV=0"
 if /i "%~1"=="--dev" set "FORCE_DEV=1"
@@ -10,7 +10,7 @@ if exist "scripts\export_code_txt.ps1" (
     powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\export_code_txt.ps1" >nul 2>&1
 )
 
-set "RELEASE_EXE=%~dp0src-tauri\target\release\clipboard-for-windows.exe"
+set "RELEASE_EXE=%~dp0..\src-tauri\target\release\clipboard-for-windows.exe"
 
 if "%FORCE_DEV%"=="0" if exist "%RELEASE_EXE%" (
     echo Starting Clipboard for Windows...
@@ -39,6 +39,6 @@ if not exist "node_modules" (
 )
 
 echo Launching Clipboard for Windows in dev hot-reload mode...
-echo ^(Run BUILD_RELEASE.BAT to build the standalone .exe^)
+echo ^(Run scripts\BUILD_RELEASE.BAT to build the standalone .exe^)
 call npm run tauri dev
 exit /b %ERRORLEVEL%

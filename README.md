@@ -57,7 +57,7 @@ Grab the latest prebuilt release from the [Latest Release](https://github.com/Ia
 
 Quit **Clipboard for Windows** from the system tray, then either:
 - Click **Restore Microsoft Clipboard History** in the tray menu before quitting, or
-- Run `RESTORE_MS_CLIPBOARD.BAT` (sets `HKCU\Software\Microsoft\Clipboard\EnableClipboardHistory = 1`).
+- Run `scripts\RESTORE_MS_CLIPBOARD.BAT` (sets `HKCU\Software\Microsoft\Clipboard\EnableClipboardHistory = 1`).
 
 ## Build from Source
 
@@ -71,12 +71,12 @@ Quit **Clipboard for Windows** from the system tray, then either:
 
 ```bat
 :: Build standalone release executable (embeds dist/ via tauri/custom-protocol)
-BUILD_RELEASE.BAT
+scripts\BUILD_RELEASE.BAT
 
 :: Launch (starts release executable with --show if built, otherwise dev mode)
-START.BAT
+scripts\START.BAT
 
-:: Export source code bundle to CODE.TXT
+:: Export local source snapshot (gitignored)
 powershell -ExecutionPolicy Bypass -File scripts\export_code_txt.ps1
 ```
 
@@ -105,10 +105,13 @@ clipboard-for-windows/
 │   │   └── lib.rs / main.rs
 │   ├── Cargo.toml
 │   └── tauri.conf.json
-├── scripts/export_code_txt.ps1
-├── START.BAT
-├── BUILD_RELEASE.BAT
-└── RESTORE_MS_CLIPBOARD.BAT
+├── scripts/
+│   ├── START.BAT
+│   ├── BUILD_RELEASE.BAT
+│   ├── PUBLISH_GITHUB.BAT
+│   ├── RESTORE_MS_CLIPBOARD.BAT
+│   ├── export_code_txt.ps1
+│   └── publish_github.ps1
 ```
 
 ## License

@@ -1,6 +1,6 @@
 @echo off
 setlocal
-cd /d "%~dp0"
+cd /d "%~dp0.."
 
 echo [1/4] Installing npm dependencies...
 call npm install
@@ -33,5 +33,5 @@ if exist "scripts\export_code_txt.ps1" (
 
 echo.
 echo Build succeeded!
-echo Executable: %~dp0src-tauri\target\release\clipboard-for-windows.exe
+echo Executable: %~dp0..\src-tauri\target\release\clipboard-for-windows.exe
 exit /b 0

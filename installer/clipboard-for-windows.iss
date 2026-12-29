@@ -39,7 +39,7 @@ Name: "startup"; Description: "Start {#MyAppName} automatically when I sign in t
 
 [Files]
 Source: "..\src-tauri\target\release\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\RESTORE_MS_CLIPBOARD.BAT"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\scripts\RESTORE_MS_CLIPBOARD.BAT"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 

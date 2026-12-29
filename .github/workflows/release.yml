@@ -2,7 +2,6 @@ name: Build & Auto-Release on GitHub
 
 on:
   push:
-    branches: [main, master]
     tags: ["v*"]
   workflow_dispatch:
 
@@ -85,7 +84,7 @@ jobs:
           $portableDir = "release_artifacts\portable_stage"
           New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
           Copy-Item $exe "$portableDir\clipboard-for-windows.exe"
-          Copy-Item "RESTORE_MS_CLIPBOARD.BAT" "$portableDir\"
+          Copy-Item "scripts\RESTORE_MS_CLIPBOARD.BAT" "$portableDir\"
           Copy-Item "README.md" "$portableDir\"
           Copy-Item "LICENSE" "$portableDir\"
           $portableZip = "release_artifacts\Clipboard-for-Windows-$tag-win-x64-portable.zip"
