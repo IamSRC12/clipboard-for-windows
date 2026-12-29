@@ -21,7 +21,7 @@ sha2 = "0.10"
 hex = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "bmp"] }
 base64 = "0.22"
-window-vibrancy = "0.5"
+window-vibrancy = "0.8"
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
